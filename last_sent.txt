@@ -869,3 +869,8 @@ https://techcrunch.com/2026/12/09/former-product-chief-at-x-launches-trust-infra
 https://techcrunch.com/2026/12/09/ai-drug-discovery-startup-valkai-hits-1-5b-valuation-after-checks-from-sequoia-index-a16z/
 https://techcrunch.com/2026/12/09/nvidia-has-reduced-jensen-huangs-salary-to-1/
 https://techcrunch.com/2026/12/09/world-mechanics-launches-with-30-million-to-peer-inside-the-ai-that-powers-robots/
+https://techcrunch.com/2026/12/10/nvidias-stock-gives-back-its-huang-bump-entirely/
+https://techcrunch.com/2026/12/10/here-is-jensen-huangs-plan-to-stop-nvidia-chip-diversion/
+https://techcrunch.com/2026/12/10/google-engineer-resigns-over-reckless-pace-of-ai-development/
+https://techcrunch.com/2026/12/10/gemini-in-chrome-can-now-automatically-apply-saved-ai-skills/
+https://techcrunch.com/2026/12/10/instinct-brings-its-ai-agent-to-google-messages-with-rcs-support/
