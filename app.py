@@ -33,6 +33,7 @@ from news_collector import (
 )
 
 from translation_client import translate_title
+from delivery_client import deliver_test_news
 
 
 app = Flask(__name__)
@@ -272,7 +273,7 @@ def create_test_news(settings):
 
         articles.append({
             "title": title,
-            "url": f"https://example.com/news/{number}",
+            "url": f"https://example.invalid/test/news-{number}",
             "published_at": datetime.now(JST).strftime(
                 "%Y/%m/%d %H:%M"
             ),
@@ -336,28 +337,35 @@ def run_manual(settings, test_mode=False):
 
             return
 
-        credentials = load_credentials()
+        for article in articles:
 
-        message = build_line_message(
-            articles,
-            settings["translate"],
-            test_mode=True
+            original = article["title"]
+
+            translated = translate_title(
+                original,
+                settings["translate"],
+                article["language"]
+            )
+
+            if translated != original:
+                translated += "\u203b\u7ffb\u8a33"
+
+            article["title"] = translated
+
+        result = deliver_test_news(articles)
+
+        sent = result["sent"]
+        duplicates = result["duplicates"]
+
+        EXECUTION_STATUS["status"] = "\u5b8c\u4e86"
+
+        EXECUTION_STATUS["line_result"] = (
+            f"\u914d\u4fe1\uff1a{sent}\u4ef6 / "
+            f"\u91cd\u8907\u9664\u5916\uff1a{duplicates}\u4ef6"
         )
-
-        success = send_line_message(
-            credentials["line_token"],
-            credentials["line_user_id"],
-            message
-        )
-
-        if not success:
-            raise RuntimeError("LINE送信に失敗しました")
-
-        EXECUTION_STATUS["status"] = "完了"
-        EXECUTION_STATUS["line_result"] = "テスト送信成功"
 
         flash(
-            "テスト配信が完了しました。LINEをご確認ください",
+            EXECUTION_STATUS["line_result"],
             "success"
         )
 

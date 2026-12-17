@@ -102,6 +102,11 @@
             color: white;
         }
 
+        .test {
+            background: #64748b;
+            color: white;
+        }
+
         .save {
             background: #17365d;
             color: white;
@@ -307,6 +312,12 @@
                 </button>
 
                 <button type="submit"
+                        class="test"
+                        data-action="test_delivery">
+                    テスト配信
+                </button>
+
+                <button type="submit"
                         class="save"
                         data-action="save">
                     設定保存
@@ -420,6 +431,12 @@
 
         formAction.value = action;
         submitting = true;
+
+        if (action === "test_delivery") {
+
+            executionStatus.textContent =
+                "実行状況：テスト配信中";
+        }
 
         if (action === "manual") {
 
