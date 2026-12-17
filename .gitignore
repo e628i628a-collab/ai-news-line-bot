@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+*credentials*.json
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+last_sent.txt
+logs/

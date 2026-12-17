@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>初期設定 | News Collector</title>
+
+    <style>
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            background: #f0f4f8;
+            font-family: "Meiryo", sans-serif;
+            color: #334155;
+        }
+
+        header {
+            background: #17365d;
+            color: white;
+            padding: 24px;
+            text-align: center;
+        }
+
+        header h1 { margin: 0; }
+        header p { margin-bottom: 0; }
+
+        main {
+            max-width: 800px;
+            margin: 30px auto;
+            padding: 0 20px;
+        }
+
+        section {
+            background: white;
+            padding: 25px;
+            margin-bottom: 20px;
+            border-radius: 12px;
+            box-shadow: 0 2px 8px #0000000d;
+        }
+
+        h2 {
+            margin-top: 0;
+            color: #17365d;
+            font-size: 20px;
+            border-bottom: 2px solid #dbeafe;
+            padding-bottom: 12px;
+        }
+
+        label {
+            display: block;
+            margin-top: 20px;
+            margin-bottom: 8px;
+            font-weight: bold;
+        }
+
+        input {
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            font-size: 16px;
+        }
+
+        .note {
+            color: #64748b;
+            font-size: 13px;
+        }
+
+        .registered {
+            color: #166534;
+            font-size: 13px;
+            font-weight: bold;
+        }
+
+        .unregistered {
+            color: #b45309;
+            font-size: 13px;
+        }
+
+        button {
+            width: 100%;
+            margin-top: 12px;
+            padding: 14px;
+            border: none;
+            border-radius: 7px;
+            background: #17365d;
+            color: white;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+        }
+
+        .test-button {
+            background: #2563eb;
+        }
+
+        button:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        .message {
+            padding: 15px;
+            margin-bottom: 20px;
+            border-radius: 6px;
+        }
+
+        .success {
+            background: #dcfce7;
+            color: #166534;
+        }
+
+        .error {
+            background: #fee2e2;
+            color: #991b1b;
+        }
+
+        .guide {
+            background: #eff6ff;
+            padding: 15px;
+            border-radius: 6px;
+            font-size: 14px;
+            line-height: 1.8;
+        }
+
+        a {
+            color: #2563eb;
+            text-decoration: none;
+        }
+    </style>
+</head>
+
+<body>
+
+<header>
+    <h1>⚙ 初期設定</h1>
+    <p>News Collector</p>
+</header>
+
+<main>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+            <div class="message {{ category }}" role="status">
+                {{ message }}
+            </div>
+        {% endfor %}
+    {% endwith %}
+
+    <form id="testLineForm" method="POST" action="/settings">
+        <input type="hidden"
+               name="csrf_token"
+               value="{{ csrf_token }}">
+
+        <input type="hidden"
+               name="action"
+               value="test_line">
+    </form>
+
+    <form method="POST" action="/settings" autocomplete="off">
+
+        <input type="hidden"
+               name="csrf_token"
+               value="{{ csrf_token }}">
+
+        <input type="hidden"
+               name="action"
+               value="save">
+
+        <section>
+            <h2>LINE連携設定</h2>
+
+            <label for="line_token">
+                チャネルアクセストークン（必須）
+            </label>
+
+            {% if credential_status.line_token %}
+                <p class="registered">● 登録済み</p>
+            {% else %}
+                <p class="unregistered">● 未登録</p>
+            {% endif %}
+
+            <input id="line_token"
+                   name="line_token"
+                   type="password"
+                   placeholder="アクセストークンを入力"
+                   autocomplete="new-password">
+
+            <label for="line_user_id">
+                LINEユーザーID（必須）
+            </label>
+
+            {% if credential_status.line_user_id %}
+                <p class="registered">● 登録済み</p>
+            {% else %}
+                <p class="unregistered">● 未登録</p>
+            {% endif %}
+
+            <input id="line_user_id"
+                   name="line_user_id"
+                   type="password"
+                   placeholder="Uから始まるユーザーID"
+                   autocomplete="new-password">
+
+            <p class="note">
+                取得方法は導入マニュアルをご確認ください。
+            </p>
+
+        </section>
+
+        <section>
+            <h2>X連携設定（任意）</h2>
+
+            <label for="x_token">
+                ベアラートークン
+            </label>
+
+            {% if credential_status.x_token %}
+                <p class="registered">● 登録済み</p>
+            {% else %}
+                <p class="unregistered">● 未登録</p>
+            {% endif %}
+
+            <input id="x_token"
+                   name="x_token"
+                   type="password"
+                   placeholder="トークンを入力"
+                   autocomplete="new-password">
+
+            <p class="note">
+                Xを利用する場合のみ設定してください。
+                API利用料金が発生する場合があります。
+            </p>
+        </section>
+
+        <section>
+            <h2>設定保存・接続確認</h2>
+
+            <div class="guide">
+                認証情報を入力したら、先に設定保存を押してください。
+                保存後、LINE接続テストを行ってください。
+            </div>
+
+            <button type="submit">
+                ① 設定保存
+            </button>
+
+            <button type="submit"
+                    form="testLineForm"
+                    class="test-button"
+                    {% if not credential_status.line_token
+                          or not credential_status.line_user_id %}
+                        disabled
+                    {% endif %}>
+                ② LINE接続テスト
+            </button>
+
+            <p class="note">
+                LINE接続テストでは、保存済みの認証情報を使って
+                テストメッセージを1通送信します。
+            </p>
+
+            <p class="note">
+                空欄の項目は登録済みの認証情報を維持します。
+            </p>
+
+            <p>
+                <a href="/">← 操作パネルに戻る</a>
+            </p>
+
+        </section>
+
+    </form>
+
+</main>
+
+</body>
+</html>

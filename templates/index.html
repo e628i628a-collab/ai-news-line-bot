@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>News Collector</title>
+
+    <style>
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            background: #f0f4f8;
+            font-family: "Meiryo", sans-serif;
+            color: #334155;
+        }
+
+        header {
+            position: relative;
+            background: #17365d;
+            color: white;
+            padding: 24px 55px;
+            text-align: center;
+        }
+
+        header h1 { margin: 0; font-size: 28px; }
+        header p { margin: 8px 0 0; }
+
+        .settings-link {
+            position: absolute;
+            top: 15px;
+            right: 20px;
+            color: white;
+            font-size: 28px;
+            text-decoration: none;
+        }
+
+        main {
+            max-width: 1000px;
+            margin: 30px auto;
+            padding: 0 20px;
+        }
+
+        section {
+            background: white;
+            padding: 25px;
+            margin-bottom: 20px;
+            border-radius: 12px;
+            box-shadow: 0 2px 8px #0000000d;
+        }
+
+        h2 {
+            margin-top: 0;
+            color: #17365d;
+            font-size: 20px;
+            border-bottom: 2px solid #dbeafe;
+            padding-bottom: 12px;
+        }
+
+        .field {
+            display: grid;
+            grid-template-columns: 200px 1fr;
+            align-items: center;
+            gap: 15px;
+            margin: 18px 0;
+        }
+
+        input, select {
+            padding: 10px;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            font-size: 16px;
+            width: 100%;
+        }
+
+        input[type="checkbox"] {
+            width: 20px;
+            height: 20px;
+            accent-color: #2563eb;
+            cursor: pointer;
+        }
+
+        .buttons {
+            display: flex;
+            gap: 15px;
+            margin-top: 25px;
+        }
+
+        button {
+            flex: 1;
+            padding: 14px;
+            border: none;
+            border-radius: 7px;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+        }
+
+        .start {
+            background: #2563eb;
+            color: white;
+        }
+
+        .save {
+            background: #17365d;
+            color: white;
+        }
+
+        button:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        .status {
+            background: #eff6ff;
+            padding: 15px;
+            border-radius: 6px;
+        }
+
+        .note {
+            color: #64748b;
+            font-size: 13px;
+        }
+
+        .message {
+            padding: 15px;
+            margin-bottom: 20px;
+            border-radius: 6px;
+        }
+
+        .success {
+            background: #dcfce7;
+            color: #166534;
+        }
+
+        .error {
+            background: #fee2e2;
+            color: #991b1b;
+        }
+
+        @media (max-width: 600px) {
+            .field {
+                grid-template-columns: 1fr;
+                gap: 6px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+<header>
+    <h1>News Collector</h1>
+    <p>ニュース自動取得・配信アプリ</p>
+
+    <a href="/settings"
+       class="settings-link"
+       title="初期設定"
+       aria-label="初期設定">⚙</a>
+</header>
+
+<main>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+            <div class="message {{ category }}" role="status">
+                {{ message }}
+            </div>
+        {% endfor %}
+    {% endwith %}
+
+    <form method="POST" action="/">
+
+        <input type="hidden"
+               name="csrf_token"
+               value="{{ csrf_token }}">
+
+        <section>
+            <h2>取得設定</h2>
+
+            <div class="field">
+                <label for="source">ニュース取得先</label>
+
+                <select id="source" name="source">
+                    {% for key, label in sources.items() %}
+                        <option value="{{ key }}"
+                            {% if settings.source == key %}
+                                selected
+                            {% endif %}>
+                            {{ label }}
+                        </option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div class="field">
+                <label for="keyword">検索キーワード</label>
+
+                <input id="keyword"
+                       name="keyword"
+                       type="text"
+                       maxlength="100"
+                       value="{{ settings.keyword }}"
+                       placeholder="自由入力・空欄可">
+            </div>
+
+            <div class="field">
+                <label for="count">取得件数</label>
+
+                <select id="count" name="count">
+                    {% for n in range(1, 11) %}
+                        <option value="{{ n }}"
+                            {% if settings.count == n %}
+                                selected
+                            {% endif %}>
+                            {{ n }}件
+                        </option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div class="field">
+                <label for="translate">日本語翻訳・要約</label>
+
+                <input id="translate"
+                       name="translate"
+                       type="checkbox"
+                       {% if settings.translate %}
+                           checked
+                       {% endif %}>
+            </div>
+
+            <p id="xNote" class="note" hidden>
+                Xの利用にはAPIの設定と利用料金が必要です。
+            </p>
+
+        </section>
+
+        <section>
+            <h2>自動配信設定</h2>
+
+            <div class="field">
+                <label for="auto">自動取得・LINE配信</label>
+
+                <input id="auto"
+                       name="auto"
+                       type="checkbox"
+                       {% if settings.auto %}
+                           checked
+                       {% endif %}>
+            </div>
+
+            <div class="field" id="timeField">
+                <label for="delivery_time">
+                    配信時刻（日本時間）
+                </label>
+
+                <input id="delivery_time"
+                       name="delivery_time"
+                       type="time"
+                       value="{{ settings.delivery_time }}"
+                       required>
+            </div>
+
+            <div class="buttons">
+                <button type="button"
+                        class="start"
+                        disabled>▶ 手動取得</button>
+
+                <button type="submit"
+                        class="save">設定保存</button>
+            </div>
+
+        </section>
+
+    </form>
+
+    <section>
+        <h2>実行状況</h2>
+
+        <div class="status">
+            実行状況：待機中
+        </div>
+
+        <p>最終実行日時：－</p>
+        <p>取得件数：0件</p>
+        <p>LINE配信結果：－</p>
+
+        <p class="note">
+            配信されたニュースはLINEでご確認ください。
+        </p>
+    </section>
+
+</main>
+
+<script>
+    const auto = document.getElementById("auto");
+    const timeField = document.getElementById("timeField");
+    const deliveryTime = document.getElementById("delivery_time");
+    const source = document.getElementById("source");
+    const translate = document.getElementById("translate");
+    const xNote = document.getElementById("xNote");
+
+    let previousSource = source.value;
+    let previousTranslate = translate.checked;
+
+    function updateTimeField() {
+        timeField.style.display = auto.checked ? "grid" : "none";
+        deliveryTime.disabled = !auto.checked;
+    }
+
+    function updateSource() {
+        const isX = source.value === "x";
+
+        if (isX && previousSource !== "x") {
+            previousTranslate = translate.checked;
+        }
+
+        if (isX) {
+            translate.checked = false;
+        } else if (previousSource === "x") {
+            translate.checked = previousTranslate;
+        }
+
+        xNote.hidden = !isX;
+        translate.disabled = isX;
+        previousSource = source.value;
+    }
+
+    auto.addEventListener("change", updateTimeField);
+    source.addEventListener("change", updateSource);
+
+    updateTimeField();
+    updateSource();
+</script>
+
+</body>
+</html>
