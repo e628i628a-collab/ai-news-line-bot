@@ -300,7 +300,8 @@
             </div>
 
             <p class="note">
-                自動定時配信は現在開発中です。
+                GASによりパソコン停止中も自動配信されます。
+                現在は架空ニュースのみ配信します。
             </p>
 
             <div class="buttons">
@@ -343,6 +344,10 @@
         </div>
 
         <p>
+            実行方法：{{ execution_status.method }}
+        </p>
+
+        <p>
             最終実行日時：{{ execution_status.last_run }}
         </p>
 
@@ -355,6 +360,7 @@
         </p>
 
         <p class="note">
+            最新の実行結果は画面の再読み込みで更新されます。
             配信されたニュースはLINEでご確認ください。
         </p>
     </section>

@@ -1,3 +1,4 @@
+
 import json
 import re
 import urllib.request
@@ -136,6 +137,83 @@ def deliver_test_news(articles):
         "count": count,
         "sent": sent,
         "duplicates": duplicates
+    }
+
+
+# 自動配信設定をGASへ保存
+def save_schedule_settings(settings):
+
+    payload = {
+        "category": settings["category"],
+        "source": settings["source"],
+        "keyword": settings["keyword"],
+        "count": settings["count"],
+        "translate": settings["translate"],
+        "auto": settings["auto"],
+        "delivery_time": settings["delivery_time"]
+    }
+
+    result = request_delivery_control(
+        "save_schedule",
+        settings=payload
+    )
+
+    saved = result.get("settings")
+
+    if not isinstance(saved, dict) or saved != payload:
+        raise RuntimeError(
+            "GASの自動配信設定の保存を確認できませんでした"
+        )
+
+    return saved
+
+
+# 自動配信の最新結果取得
+def get_schedule_result():
+
+    response = request_delivery_control(
+        "get_schedule_result"
+    )
+
+    result = response.get("result")
+
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "GASの自動配信結果が正しくありません"
+        )
+
+    status = result.get("status")
+    last_run = result.get("last_run")
+    count = result.get("count")
+    sent = result.get("sent")
+    duplicates = result.get("duplicates")
+    line_result = result.get("line_result")
+
+    if (
+        not isinstance(status, str)
+        or not isinstance(last_run, str)
+        or not isinstance(line_result, str)
+        or not all(
+            type(value) is int and 0 <= value <= 10
+            for value in (count, sent, duplicates)
+        )
+        or sent + duplicates > count
+        or (
+            status == "完了"
+            and sent + duplicates != count
+        )
+    ):
+        raise RuntimeError(
+            "GASの自動配信結果が正しくありません"
+        )
+
+    return {
+        "status": status,
+        "last_run": last_run,
+        "count": count,
+        "sent": sent,
+        "duplicates": duplicates,
+        "line_result": line_result
     }
 
 

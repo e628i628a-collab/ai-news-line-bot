@@ -33,7 +33,11 @@ from news_collector import (
 )
 
 from translation_client import translate_title
-from delivery_client import deliver_test_news
+from delivery_client import (
+    deliver_test_news,
+    save_schedule_settings,
+    get_schedule_result
+)
 
 
 app = Flask(__name__)
@@ -69,6 +73,7 @@ DEFAULT_SETTINGS = {
 }
 
 EXECUTION_STATUS = {
+    "method": "－",
     "status": "待機中",
     "last_run": "－",
     "count": 0,
@@ -293,6 +298,7 @@ def run_manual(settings, test_mode=False):
     try:
 
         EXECUTION_STATUS.update({
+            "method": "\u30c6\u30b9\u30c8\u914d\u4fe1" if test_mode else "\u624b\u52d5\u53d6\u5f97",
             "status": "実行中",
             "last_run": datetime.now(JST).strftime(
                 "%Y/%m/%d %H:%M:%S"
@@ -390,6 +396,40 @@ def run_manual(settings, test_mode=False):
         EXECUTION_LOCK.release()
 
 
+# Latest manual or scheduled execution result
+def get_latest_execution_status():
+
+    local = EXECUTION_STATUS.copy()
+
+    try:
+        cloud = get_schedule_result()
+
+        cloud_time = cloud["last_run"]
+        local_time = local["last_run"]
+
+        if cloud_time != "\uff0d":
+            cloud_date = datetime.strptime(
+                cloud_time, "%Y/%m/%d %H:%M:%S"
+            )
+
+            if (
+                local_time == "\uff0d"
+                or cloud_date > datetime.strptime(
+                    local_time, "%Y/%m/%d %H:%M:%S"
+                )
+            ):
+                cloud["method"] = "\u81ea\u52d5\u914d\u4fe1\uff08\u30c6\u30b9\u30c8\uff09"
+                return cloud
+
+    except Exception:
+        flash(
+            "GAS\u306e\u6700\u65b0\u7d50\u679c\u3092\u53d6\u5f97\u3067\u304d\u307e\u305b\u3093\u3067\u3057\u305f",
+            "error"
+        )
+
+    return local
+
+
 @app.route("/", methods=["GET", "POST"])
 def index():
 
@@ -407,9 +447,12 @@ def index():
 
             if action == "save":
 
-                save_settings(new_settings)
-
-                flash("設定を保存しました", "success")
+                try:
+                    save_schedule_settings(new_settings)
+                    save_settings(new_settings)
+                    flash("\u8a2d\u5b9a\u3092\u30d1\u30bd\u30b3\u30f3\u3068GAS\u306b\u4fdd\u5b58\u3057\u307e\u3057\u305f", "success")
+                except (RuntimeError, OSError):
+                    flash("\u8a2d\u5b9a\u306e\u540c\u671f\u306b\u5931\u6557\u3057\u307e\u3057\u305f\u3002\u518d\u5ea6\u4fdd\u5b58\u3057\u3066\u304f\u3060\u3055\u3044", "error")
 
             elif action == "manual":
 
@@ -439,7 +482,7 @@ def index():
         sources=SOURCES,
         categories=CATEGORIES,
         category_sources=CATEGORY_SOURCES,
-        execution_status=EXECUTION_STATUS.copy(),
+        execution_status=get_latest_execution_status(),
         csrf_token=get_csrf_token()
     )
 
