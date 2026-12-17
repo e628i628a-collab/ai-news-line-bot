@@ -148,7 +148,10 @@
         {% endfor %}
     {% endwith %}
 
-    <form id="testLineForm" method="POST" action="/settings">
+    <form id="testLineForm"
+          method="POST"
+          action="/settings">
+
         <input type="hidden"
                name="csrf_token"
                value="{{ csrf_token }}">
@@ -158,7 +161,22 @@
                value="test_line">
     </form>
 
-    <form method="POST" action="/settings" autocomplete="off">
+    <form id="testGasForm"
+          method="POST"
+          action="/settings">
+
+        <input type="hidden"
+               name="csrf_token"
+               value="{{ csrf_token }}">
+
+        <input type="hidden"
+               name="action"
+               value="test_gas">
+    </form>
+
+    <form method="POST"
+          action="/settings"
+          autocomplete="off">
 
         <input type="hidden"
                name="csrf_token"
@@ -206,7 +224,6 @@
             <p class="note">
                 取得方法は導入マニュアルをご確認ください。
             </p>
-
         </section>
 
         <section>
@@ -235,11 +252,57 @@
         </section>
 
         <section>
+            <h2>GAS連携設定</h2>
+
+            <label for="gas_url">
+                ウェブアプリURL
+            </label>
+
+            {% if credential_status.gas_url %}
+                <p class="registered">● 登録済み</p>
+            {% else %}
+                <p class="unregistered">● 未登録</p>
+            {% endif %}
+
+            <input id="gas_url"
+                   name="gas_url"
+                   type="password"
+                   placeholder="末尾が /exec のURL"
+                   autocomplete="new-password">
+
+            <label for="gas_token">
+                認証キー
+            </label>
+
+            {% if credential_status.gas_token %}
+                <p class="registered">● 登録済み</p>
+            {% else %}
+                <p class="unregistered">● 未登録</p>
+            {% endif %}
+
+            <input id="gas_token"
+                   name="gas_token"
+                   type="password"
+                   maxlength="64"
+                   placeholder="64文字の認証キー"
+                   autocomplete="new-password">
+
+            <p class="note">
+                海外ニュースのタイトル翻訳に使用します。
+                今後、自動定時配信にも使用します。
+            </p>
+
+            <p class="note">
+                登録方法は導入マニュアルをご確認ください。
+            </p>
+        </section>
+
+        <section>
             <h2>設定保存・接続確認</h2>
 
             <div class="guide">
                 認証情報を入力したら、先に設定保存を押してください。
-                保存後、LINE接続テストを行ってください。
+                保存後、必要な接続テストを行ってください。
             </div>
 
             <button type="submit">
@@ -257,8 +320,23 @@
             </button>
 
             <p class="note">
-                LINE接続テストでは、保存済みの認証情報を使って
-                テストメッセージを1通送信します。
+                架空ニュースをLINEに1通送信し、
+                配信機能を確認します。
+            </p>
+
+            <button type="submit"
+                    form="testGasForm"
+                    class="test-button"
+                    {% if not credential_status.gas_url
+                          or not credential_status.gas_token %}
+                        disabled
+                    {% endif %}>
+                ③ GAS接続テスト
+            </button>
+
+            <p class="note">
+                サンプルの英語タイトルを日本語に翻訳し、
+                GASとの接続を確認します。
             </p>
 
             <p class="note">
@@ -268,7 +346,6 @@
             <p>
                 <a href="/">← 操作パネルに戻る</a>
             </p>
-
         </section>
 
     </form>

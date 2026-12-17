@@ -1,6 +1,8 @@
 import json
 import re
 import secrets
+import threading
+from datetime import datetime
 from pathlib import Path
 
 from flask import (
@@ -22,6 +24,16 @@ from credential_store import (
 
 from line_client import send_line_message
 
+from news_collector import (
+    RSS_SOURCES,
+    JST,
+    collect_news,
+    get_categories,
+    get_sources
+)
+
+from translation_client import translate_title
+
 
 app = Flask(__name__)
 app.secret_key = secrets.token_hex(32)
@@ -31,23 +43,35 @@ app.config["TRUSTED_HOSTS"] = ["127.0.0.1", "localhost"]
 DATA_DIR = Path.home() / ".news_collector"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 
+EXECUTION_LOCK = threading.Lock()
+
+CATEGORIES = get_categories()
+
 SOURCES = {
-    "eff": "EFF（海外AI・IT）",
-    "globalvoices": "Global Voices（国際・社会）",
-    "digital": "デジタル庁",
-    "meti": "経済産業省",
-    "niigata": "新潟県（報道発表）",
-    "osaka": "大阪市（地域情報）",
-    "x": "X・旧Twitter（API契約が必要）"
+    key: value["name"]
+    for key, value in RSS_SOURCES.items()
+}
+
+CATEGORY_SOURCES = {
+    category: get_sources(category)
+    for category in CATEGORIES
 }
 
 DEFAULT_SETTINGS = {
-    "source": "eff",
-    "keyword": "AI",
+    "category": "総合",
+    "source": "mynavi",
+    "keyword": "",
     "count": 3,
     "translate": True,
-    "auto": True,
+    "auto": False,
     "delivery_time": "06:00"
+}
+
+EXECUTION_STATUS = {
+    "status": "待機中",
+    "last_run": "－",
+    "count": 0,
+    "line_result": "－"
 }
 
 
@@ -58,22 +82,56 @@ def prevent_cache(response):
 
 
 def load_settings():
+
     settings = DEFAULT_SETTINGS.copy()
 
     if SETTINGS_FILE.exists():
+
         with SETTINGS_FILE.open("r", encoding="utf-8") as f:
-            settings.update(json.load(f))
+            saved = json.load(f)
+
+        settings.update(saved)
+
+        # 旧設定からの移行
+        if "category" not in saved:
+
+            source = RSS_SOURCES.get(settings["source"])
+
+            if source:
+                settings["category"] = next(
+                    iter(source["categories"])
+                )
+
+            settings["auto"] = False
+
+    category = settings["category"]
+
+    if category not in CATEGORIES:
+        category = "総合"
+
+    settings["category"] = category
+
+    valid_sources = [
+        source["id"]
+        for source in get_sources(category)
+    ]
+
+    if settings["source"] not in valid_sources:
+        settings["source"] = valid_sources[0]
 
     return settings
 
 
 def save_settings(settings):
+
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
     temp_file = DATA_DIR / f"{secrets.token_hex(8)}.tmp"
 
     try:
+
         with temp_file.open("w", encoding="utf-8") as f:
+
             json.dump(
                 settings,
                 f,
@@ -88,6 +146,7 @@ def save_settings(settings):
 
 
 def get_csrf_token():
+
     if "csrf_token" not in session:
         session["csrf_token"] = secrets.token_urlsafe(32)
 
@@ -95,64 +154,273 @@ def get_csrf_token():
 
 
 def check_csrf():
+
     token = request.form.get("csrf_token", "")
 
     if not secrets.compare_digest(token, get_csrf_token()):
         abort(403)
 
 
+# 入力内容の確認
+def read_form_settings(settings):
+
+    category = request.form.get(
+        "category",
+        settings["category"]
+    )
+
+    source = request.form.get("source", "")
+    keyword = request.form.get("keyword", "").strip()
+    translate = request.form.get("translate") == "on"
+    auto = request.form.get("auto") == "on"
+
+    delivery_time = request.form.get(
+        "delivery_time",
+        settings["delivery_time"]
+    )
+
+    count = int(request.form.get("count", "3"))
+
+    if category not in CATEGORIES:
+        raise ValueError("カテゴリーが正しくありません")
+
+    valid_sources = [
+        item["id"]
+        for item in get_sources(category)
+    ]
+
+    if source not in valid_sources:
+        raise ValueError("取得先が正しくありません")
+
+    if not 1 <= count <= 10:
+        raise ValueError("取得件数は1～10件です")
+
+    if len(keyword) > 100:
+        raise ValueError("キーワードは100文字以内です")
+
+    if not re.fullmatch(
+        r"(?:[01][0-9]|2[0-3]):[0-5][0-9]",
+        delivery_time
+    ):
+        raise ValueError("配信時刻が正しくありません")
+
+    return {
+        "category": category,
+        "source": source,
+        "keyword": keyword,
+        "count": count,
+        "translate": translate,
+        "auto": auto,
+        "delivery_time": delivery_time
+    }
+
+
+# LINEメッセージ作成
+def build_line_message(articles, translate, test_mode=False):
+
+    messages = []
+
+    for article in articles:
+
+        original_title = article["title"]
+
+        title = translate_title(
+            original_title,
+            translate,
+            article["language"]
+        )
+
+        lines = [
+            f"📰 {title}",
+            f"📅 {article['published_at']}",
+            article["url"]
+        ]
+
+        if title != original_title:
+            lines.append("※タイトルは日本語翻訳です")
+
+        messages.append("\n".join(lines))
+
+    message = "\n\n──────────\n\n".join(messages)
+
+    if test_mode:
+        message = "【テスト配信・架空ニュース】\n\n" + message
+
+    if len(message.encode("utf-16-le")) // 2 > 5000:
+        raise ValueError(
+            "送信文字数が上限を超えています。取得件数を減らしてください"
+        )
+
+    return message
+
+
+# 架空ニュース作成
+def create_test_news(settings):
+
+    articles = []
+
+    language = RSS_SOURCES[
+        settings["source"]
+    ]["language"]
+
+    for number in range(1, settings["count"] + 1):
+
+        if language == "en":
+            title = f"Sample Technology News {number}"
+        else:
+            title = f"架空の最新ニュース {number}"
+
+        articles.append({
+            "title": title,
+            "url": f"https://example.com/news/{number}",
+            "published_at": datetime.now(JST).strftime(
+                "%Y/%m/%d %H:%M"
+            ),
+            "language": language
+        })
+
+    return articles
+
+
+# 手動取得・LINE配信
+def run_manual(settings, test_mode=False):
+
+    if not EXECUTION_LOCK.acquire(blocking=False):
+        flash("すでに実行中です", "error")
+        return
+
+    try:
+
+        EXECUTION_STATUS.update({
+            "status": "実行中",
+            "last_run": datetime.now(JST).strftime(
+                "%Y/%m/%d %H:%M:%S"
+            ),
+            "count": 0,
+            "line_result": "未送信"
+        })
+
+        if test_mode:
+
+            articles = create_test_news(settings)
+
+        else:
+
+            articles = collect_news(
+                source_id=settings["source"],
+                category=settings["category"],
+                keyword=settings["keyword"],
+                limit=settings["count"]
+            )
+
+        EXECUTION_STATUS["count"] = len(articles)
+
+        if not articles:
+
+            EXECUTION_STATUS["status"] = "完了"
+            EXECUTION_STATUS["line_result"] = "対象記事なし"
+
+            flash("該当するニュースがありません", "success")
+            return
+
+        # 利用許諾が未確認のニュースは配信しない
+        if not test_mode:
+
+            EXECUTION_STATUS["status"] = "取得完了"
+            EXECUTION_STATUS["line_result"] = "配信制限中"
+
+            flash(
+                "ニュースを取得しました。利用許諾確認前のためLINE配信は行いません",
+                "success"
+            )
+
+            return
+
+        credentials = load_credentials()
+
+        message = build_line_message(
+            articles,
+            settings["translate"],
+            test_mode=True
+        )
+
+        success = send_line_message(
+            credentials["line_token"],
+            credentials["line_user_id"],
+            message
+        )
+
+        if not success:
+            raise RuntimeError("LINE送信に失敗しました")
+
+        EXECUTION_STATUS["status"] = "完了"
+        EXECUTION_STATUS["line_result"] = "テスト送信成功"
+
+        flash(
+            "テスト配信が完了しました。LINEをご確認ください",
+            "success"
+        )
+
+    except (ValueError, RuntimeError) as e:
+
+        EXECUTION_STATUS["status"] = "エラー"
+        EXECUTION_STATUS["line_result"] = "処理失敗"
+
+        flash(str(e), "error")
+
+    except Exception:
+
+        EXECUTION_STATUS["status"] = "エラー"
+        EXECUTION_STATUS["line_result"] = "処理失敗"
+
+        flash(
+            "ニュース取得または配信処理に失敗しました",
+            "error"
+        )
+
+    finally:
+        EXECUTION_LOCK.release()
+
+
 @app.route("/", methods=["GET", "POST"])
 def index():
+
     settings = load_settings()
 
     if request.method == "POST":
 
         check_csrf()
 
-        source = request.form.get("source", "")
-        keyword = request.form.get("keyword", "").strip()
-        translate = request.form.get("translate") == "on"
-        auto = request.form.get("auto") == "on"
-
-        delivery_time = request.form.get(
-            "delivery_time",
-            settings["delivery_time"]
-        )
+        action = request.form.get("action", "save")
 
         try:
-            count = int(request.form.get("count", "3"))
 
-            if source not in SOURCES:
-                raise ValueError("取得先が正しくありません")
+            new_settings = read_form_settings(settings)
 
-            if not 1 <= count <= 10:
-                raise ValueError("取得件数は1～10件です")
+            if action == "save":
 
-            if len(keyword) > 100:
-                raise ValueError("キーワードは100文字以内です")
+                save_settings(new_settings)
 
-            if not re.fullmatch(
-                r"(?:[01][0-9]|2[0-3]):[0-5][0-9]",
-                delivery_time
-            ):
-                raise ValueError("配信時刻が正しくありません")
+                flash("設定を保存しました", "success")
 
-            new_settings = {
-                "source": source,
-                "keyword": keyword,
-                "count": count,
-                "translate": translate and source != "x",
-                "auto": auto,
-                "delivery_time": delivery_time
-            }
+            elif action == "manual":
 
-            save_settings(new_settings)
-            flash("設定を保存しました", "success")
+                run_manual(new_settings)
+
+            elif action == "test_delivery":
+
+                run_manual(new_settings, test_mode=True)
+
+            else:
+
+                flash("無効な操作です", "error")
 
         except ValueError as e:
+
             flash(str(e), "error")
 
         except OSError:
+
             flash("設定の保存に失敗しました", "error")
 
         return redirect(url_for("index"))
@@ -161,6 +429,9 @@ def index():
         "index.html",
         settings=settings,
         sources=SOURCES,
+        categories=CATEGORIES,
+        category_sources=CATEGORY_SOURCES,
+        execution_status=EXECUTION_STATUS.copy(),
         csrf_token=get_csrf_token()
     )
 
@@ -171,94 +442,216 @@ def settings():
     if request.method == "POST":
 
         check_csrf()
+
         action = request.form.get("action")
 
         try:
+
             credentials = load_credentials()
 
         except Exception:
+
             flash("認証情報を読み込めませんでした", "error")
+
             return redirect(url_for("settings"))
 
+        # 認証情報の保存
         if action == "save":
 
+            keys = (
+                "line_token",
+                "line_user_id",
+                "x_token",
+                "gas_url",
+                "gas_token"
+            )
+
             new_credentials = {
-                "line_token": request.form.get(
-                    "line_token", ""
-                ).strip(),
-
-                "line_user_id": request.form.get(
-                    "line_user_id", ""
-                ).strip(),
-
-                "x_token": request.form.get(
-                    "x_token", ""
-                ).strip()
+                key: request.form.get(key, "").strip()
+                for key in keys
             }
 
-            line_token = (
-                new_credentials["line_token"]
-                or credentials["line_token"]
-            )
+            merged = {
+                key: new_credentials[key]
+                or credentials.get(key)
+                or ""
+                for key in keys
+            }
 
-            line_user_id = (
-                new_credentials["line_user_id"]
-                or credentials["line_user_id"]
-            )
+            if not merged["line_token"] or not merged["line_user_id"]:
 
-            if not line_token or not line_user_id:
-                flash("LINE認証情報を入力してください", "error")
+                flash(
+                    "LINE認証情報を入力してください",
+                    "error"
+                )
 
-            elif not re.fullmatch(r"U[0-9a-f]{32}", line_user_id):
-                flash("LINEユーザーIDの形式が正しくありません", "error")
+            elif not re.fullmatch(
+                r"U[0-9a-f]{32}",
+                merged["line_user_id"]
+            ):
+
+                flash(
+                    "LINEユーザーIDの形式が正しくありません",
+                    "error"
+                )
+
+            elif bool(merged["gas_url"]) != bool(merged["gas_token"]):
+
+                flash(
+                    "GASのURLと認証キーを両方入力してください",
+                    "error"
+                )
+
+            elif merged["gas_url"] and not re.fullmatch(
+                r"https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec",
+                merged["gas_url"]
+            ):
+
+                flash(
+                    "GASのURLの形式が正しくありません",
+                    "error"
+                )
+
+            elif merged["gas_token"] and not re.fullmatch(
+                r"[0-9a-f]{64}",
+                merged["gas_token"]
+            ):
+
+                flash(
+                    "GAS認証キーの形式が正しくありません",
+                    "error"
+                )
 
             else:
+
                 try:
+
                     save_credentials(new_credentials)
-                    flash("認証情報を保存しました", "success")
+
+                    flash(
+                        "認証情報を保存しました",
+                        "success"
+                    )
 
                 except Exception:
-                    flash("認証情報の保存に失敗しました。登録状況を確認してください", "error")
 
+                    flash(
+                        "認証情報の保存に失敗しました",
+                        "error"
+                    )
+
+        # LINE接続テスト
         elif action == "test_line":
 
             try:
+
+                article = {
+                    "title": "架空の最新ニュース",
+                    "url": "https://example.com/news/1",
+                    "published_at": datetime.now(JST).strftime(
+                        "%Y/%m/%d %H:%M"
+                    ),
+                    "language": "ja"
+                }
+
+                message = build_line_message(
+                    [article],
+                    False,
+                    test_mode=True
+                )
+
                 success = send_line_message(
                     credentials["line_token"],
                     credentials["line_user_id"],
-                    "✅ News Collector\nLINE接続テストです。"
+                    message
                 )
 
                 if success:
+
                     flash(
                         "送信受付成功！LINEをご確認ください",
                         "success"
                     )
-                else:
-                    flash("LINE送信に失敗しました", "error")
 
-            except (ValueError, RuntimeError) as e:
-                flash(str(e), "error")
+                else:
+
+                    flash(
+                        "LINE送信に失敗しました",
+                        "error"
+                    )
 
             except Exception:
-                flash("LINE接続テストに失敗しました", "error")
+
+                flash(
+                    "LINE接続テストに失敗しました",
+                    "error"
+                )
+
+        # GAS接続テスト
+        elif action == "test_gas":
+
+            try:
+
+                original = "Today is a sunny day."
+
+                translated = translate_title(
+                    original,
+                    True,
+                    "en"
+                )
+
+                if (
+                    translated
+                    and translated != original
+                    and re.search(
+                        r"[ぁ-んァ-ヶ一-龯]",
+                        translated
+                    )
+                ):
+
+                    flash(
+                        f"GAS接続テスト成功：{translated}",
+                        "success"
+                    )
+
+                else:
+
+                    flash(
+                        "GAS接続または翻訳を確認できませんでした",
+                        "error"
+                    )
+
+            except Exception:
+
+                flash(
+                    "GAS接続テストに失敗しました",
+                    "error"
+                )
 
         else:
+
             flash("無効な操作です", "error")
 
         return redirect(url_for("settings"))
 
     try:
+
         credential_status = get_credential_status()
 
     except Exception:
+
         credential_status = {
             "line_token": False,
             "line_user_id": False,
-            "x_token": False
+            "x_token": False,
+            "gas_url": False,
+            "gas_token": False
         }
 
-        flash("認証情報を読み込めませんでした", "error")
+        flash(
+            "認証情報を読み込めませんでした",
+            "error"
+        )
 
     return render_template(
         "settings.html",
@@ -268,4 +661,5 @@ def settings():
 
 
 if __name__ == "__main__":
+
     app.run(host="127.0.0.1", port=5000)

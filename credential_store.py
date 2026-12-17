@@ -6,7 +6,9 @@ SERVICE_NAME = "NewsCollector"
 CREDENTIAL_KEYS = (
     "line_token",
     "line_user_id",
-    "x_token"
+    "x_token",
+    "gas_url",
+    "gas_token",
 )
 
 

@@ -31,8 +31,9 @@
             top: 15px;
             right: 20px;
             color: white;
-            font-size: 28px;
+            font-size: 40px;
             text-decoration: none;
+            line-height: 1;
         }
 
         main {
@@ -143,6 +144,14 @@
                 grid-template-columns: 1fr;
                 gap: 6px;
             }
+
+            .buttons {
+                flex-direction: column;
+            }
+
+            .settings-link {
+                right: 10px;
+            }
         }
     </style>
 </head>
@@ -169,25 +178,45 @@
         {% endfor %}
     {% endwith %}
 
-    <form method="POST" action="/">
+    <form method="POST" action="/" id="newsForm">
 
         <input type="hidden"
                name="csrf_token"
                value="{{ csrf_token }}">
 
+        <input type="hidden"
+               name="action"
+               id="formAction"
+               value="save">
+
         <section>
             <h2>取得設定</h2>
+
+            <div class="field">
+                <label for="category">カテゴリー</label>
+
+                <select id="category" name="category">
+                    {% for item in categories %}
+                        <option value="{{ item }}"
+                            {% if settings.category == item %}
+                                selected
+                            {% endif %}>
+                            {{ item }}
+                        </option>
+                    {% endfor %}
+                </select>
+            </div>
 
             <div class="field">
                 <label for="source">ニュース取得先</label>
 
                 <select id="source" name="source">
-                    {% for key, label in sources.items() %}
-                        <option value="{{ key }}"
-                            {% if settings.source == key %}
+                    {% for item in category_sources[settings.category] %}
+                        <option value="{{ item.id }}"
+                            {% if settings.source == item.id %}
                                 selected
                             {% endif %}>
-                            {{ label }}
+                            {{ item.name }}
                         </option>
                     {% endfor %}
                 </select>
@@ -220,7 +249,9 @@
             </div>
 
             <div class="field">
-                <label for="translate">日本語翻訳・要約</label>
+                <label for="translate">
+                    タイトル日本語翻訳
+                </label>
 
                 <input id="translate"
                        name="translate"
@@ -230,8 +261,9 @@
                        {% endif %}>
             </div>
 
-            <p id="xNote" class="note" hidden>
-                Xの利用にはAPIの設定と利用料金が必要です。
+            <p class="note">
+                海外ニュースのタイトルのみ翻訳します。
+                日本語ニュースは原文のままです。
             </p>
 
         </section>
@@ -262,14 +294,30 @@
                        required>
             </div>
 
+            <p class="note">
+                自動定時配信は現在開発中です。
+            </p>
+
             <div class="buttons">
-                <button type="button"
-                        class="start"
-                        disabled>▶ 手動取得</button>
 
                 <button type="submit"
-                        class="save">設定保存</button>
+                        class="start"
+                        data-action="manual">
+                    ▶ 手動取得・配信
+                </button>
+
+                <button type="submit"
+                        class="save"
+                        data-action="save">
+                    設定保存
+                </button>
+
             </div>
+
+            <p class="note">
+                利用許諾確認前のため、現在はニュース取得のみ行います。
+                LINE接続テストは右上の初期設定から行えます。
+            </p>
 
         </section>
 
@@ -278,13 +326,22 @@
     <section>
         <h2>実行状況</h2>
 
-        <div class="status">
-            実行状況：待機中
+        <div class="status" id="executionStatus"
+             role="status">
+            実行状況：{{ execution_status.status }}
         </div>
 
-        <p>最終実行日時：－</p>
-        <p>取得件数：0件</p>
-        <p>LINE配信結果：－</p>
+        <p>
+            最終実行日時：{{ execution_status.last_run }}
+        </p>
+
+        <p>
+            取得件数：{{ execution_status.count }}件
+        </p>
+
+        <p>
+            LINE配信結果：{{ execution_status.line_result }}
+        </p>
 
         <p class="note">
             配信されたニュースはLINEでご確認ください。
@@ -294,44 +351,89 @@
 </main>
 
 <script>
+    const categorySources = {{ category_sources | tojson }};
+
+    const form = document.getElementById("newsForm");
+    const category = document.getElementById("category");
+    const source = document.getElementById("source");
     const auto = document.getElementById("auto");
     const timeField = document.getElementById("timeField");
     const deliveryTime = document.getElementById("delivery_time");
-    const source = document.getElementById("source");
-    const translate = document.getElementById("translate");
-    const xNote = document.getElementById("xNote");
+    const formAction = document.getElementById("formAction");
 
-    let previousSource = source.value;
-    let previousTranslate = translate.checked;
+    const executionStatus =
+        document.getElementById("executionStatus");
+
+    let submitting = false;
+
+
+    function updateSources() {
+
+        const previousSource = source.value;
+
+        const availableSources =
+            categorySources[category.value] || [];
+
+        source.replaceChildren();
+
+        for (const item of availableSources) {
+
+            const option = document.createElement("option");
+
+            option.value = item.id;
+            option.textContent = item.name;
+
+            source.appendChild(option);
+        }
+
+        if (availableSources.some(
+            item => item.id === previousSource
+        )) {
+            source.value = previousSource;
+        }
+    }
+
 
     function updateTimeField() {
-        timeField.style.display = auto.checked ? "grid" : "none";
+
+        timeField.style.display =
+            auto.checked ? "grid" : "none";
+
         deliveryTime.disabled = !auto.checked;
     }
 
-    function updateSource() {
-        const isX = source.value === "x";
 
-        if (isX && previousSource !== "x") {
-            previousTranslate = translate.checked;
-        }
-
-        if (isX) {
-            translate.checked = false;
-        } else if (previousSource === "x") {
-            translate.checked = previousTranslate;
-        }
-
-        xNote.hidden = !isX;
-        translate.disabled = isX;
-        previousSource = source.value;
-    }
+    category.addEventListener("change", updateSources);
 
     auto.addEventListener("change", updateTimeField);
-    source.addEventListener("change", updateSource);
+
+
+    form.addEventListener("submit", function(event) {
+
+        if (submitting) {
+            event.preventDefault();
+            return;
+        }
+
+        const action =
+            event.submitter?.dataset.action || "save";
+
+        formAction.value = action;
+        submitting = true;
+
+        if (action === "manual") {
+
+            executionStatus.textContent =
+                "実行状況：ニュース取得中";
+        }
+
+        for (const button of form.querySelectorAll("button")) {
+            button.disabled = true;
+        }
+    });
+
 
     updateTimeField();
-    updateSource();
 </script>
 
 </body>
