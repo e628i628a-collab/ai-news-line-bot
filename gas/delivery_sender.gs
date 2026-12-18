@@ -1,4 +1,5 @@
-﻿// GASからLINEへメッセージを送信
+﻿
+// GASからLINEへメッセージを送信
 function sendLineMessage(message, retryKey) {
 
   const properties = PropertiesService.getScriptProperties();
@@ -102,6 +103,100 @@ function buildBatchNewsMessage(articles) {
 }
 
 
+// 架空ニュースURLの確認
+function isTestDeliveryUrl(url) {
+
+  return (
+    typeof url === "string" &&
+    url.length <= 2048 &&
+    /^https:\/\/example\.invalid\/test\/[a-zA-Z0-9_-]+$/
+      .test(url)
+  );
+}
+
+
+// 未確定配信データの検証
+function validatePendingNewsBatch(pending, now) {
+
+  if (
+    !pending ||
+    typeof pending.key !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+      .test(pending.key) ||
+    !Number.isFinite(pending.created) ||
+    pending.created <= 0 ||
+    pending.created > now ||
+    typeof pending.message !== "string" ||
+    !pending.message.startsWith(
+      "【テスト配信・架空ニュース】"
+    ) ||
+    pending.message.length > 5000 ||
+    !Array.isArray(pending.urls) ||
+    pending.urls.length < 1 ||
+    pending.urls.length > 10 ||
+    !pending.urls.every(isTestDeliveryUrl) ||
+    new Set(pending.urls).size !== pending.urls.length
+  ) {
+    throw new Error(
+      "未確定配信データが不正です。手動確認が必要です"
+    );
+  }
+
+  if (
+    now - pending.created >=
+    23 * 60 * 60 * 1000
+  ) {
+    throw new Error(
+      "前回の送信結果が未確定です。手動確認が必要です"
+    );
+  }
+
+  return true;
+}
+
+
+// 未確定配信の再実行条件を確認
+function validatePendingNewsRequest(
+  articles,
+  pending,
+  deliveredCheck
+) {
+
+  const requestedUrls = new Set(
+    articles.map(article => article.url)
+  );
+
+  const pendingUrls = new Set(
+    pending.urls
+  );
+
+  // 前回の未確定記事がすべて含まれていること
+  for (const url of pendingUrls) {
+
+    if (!requestedUrls.has(url)) {
+      throw new Error(
+        "前回と同じ記事を指定して再実行してください"
+      );
+    }
+  }
+
+  // 未確定記事以外は配信済みの記事だけ許可
+  for (const url of requestedUrls) {
+
+    if (
+      !pendingUrls.has(url) &&
+      !deliveredCheck(url)
+    ) {
+      throw new Error(
+        "未確定配信があります。新しい記事を追加せず再実行してください"
+      );
+    }
+  }
+
+  return true;
+}
+
+
 // 架空ニュース専用の重複防止付き一括配信
 function deliverTestNews(articles) {
 
@@ -119,10 +214,7 @@ function deliverTestNews(articles) {
     typeof article.title === "string" &&
     article.title.trim() &&
     article.title.length <= 1000 &&
-    typeof article.url === "string" &&
-    article.url.length <= 2048 &&
-    /^https:\/\/example\.invalid\/test\/[a-zA-Z0-9_-]+$/
-      .test(article.url)
+    isTestDeliveryUrl(article.url)
   )) {
     throw new Error("本番ニュースは配信制限中です");
   }
@@ -149,26 +241,16 @@ function deliverTestNews(articles) {
 
       const pending = JSON.parse(saved);
 
-      if (
-        Date.now() - pending.created >=
-        23 * 60 * 60 * 1000
-      ) {
-        throw new Error(
-          "前回の送信結果が未確定です。手動確認が必要です"
-        );
-      }
-
-      const requestedUrls = new Set(
-        articles.map(article => article.url)
+      validatePendingNewsBatch(
+        pending,
+        Date.now()
       );
 
-      if (!pending.urls.every(
-        url => requestedUrls.has(url)
-      )) {
-        throw new Error(
-          "前回と同じ記事を指定して再実行してください"
-        );
-      }
+      validatePendingNewsRequest(
+        articles,
+        pending,
+        isNewsDelivered
+      );
 
       // 前回と同じ内容・同じリトライキーを使用
       sendLineMessage(
@@ -367,4 +449,200 @@ function testDuplicateDelivery() {
   console.log(JSON.stringify(
     deliverTestNews(articles)
   ));
+}
+
+
+// 未確定配信の安全性テスト
+// LINE送信・実際の保存データ変更なし
+function testPendingNewsRecovery() {
+
+  const now = Date.now();
+
+  const a = "https://example.invalid/test/recovery-a";
+  const b = "https://example.invalid/test/recovery-b";
+  const c = "https://example.invalid/test/recovery-c";
+  const d = "https://example.invalid/test/recovery-d";
+
+  const pending = {
+    key: Utilities.getUuid(),
+    created: now - 1000,
+    message: "【テスト配信・架空ニュース】\n復旧テスト",
+    urls: [a, b]
+  };
+
+  const deliveredCheck = url => url === d;
+
+  const makeArticles = urls =>
+    urls.map(url => ({
+      title: "架空ニュース",
+      url: url
+    }));
+
+  const tests = [
+
+    {
+      name: "正常な未確定配信データ",
+      run: () => validatePendingNewsBatch(
+        pending, now
+      ),
+      expected: true
+    },
+
+    {
+      name: "同じ記事の再実行",
+      run: () => validatePendingNewsRequest(
+        makeArticles([a, b]),
+        pending,
+        deliveredCheck
+      ),
+      expected: true
+    },
+
+    {
+      name: "記事の順番変更",
+      run: () => validatePendingNewsRequest(
+        makeArticles([b, a]),
+        pending,
+        deliveredCheck
+      ),
+      expected: true
+    },
+
+    {
+      name: "配信済み記事を含む再実行",
+      run: () => validatePendingNewsRequest(
+        makeArticles([a, b, d]),
+        pending,
+        deliveredCheck
+      ),
+      expected: true
+    },
+
+    {
+      name: "同一記事の重複",
+      run: () => validatePendingNewsRequest(
+        makeArticles([a, b, a]),
+        pending,
+        deliveredCheck
+      ),
+      expected: true
+    },
+
+    {
+      name: "未配信の別記事追加を拒否",
+      run: () => validatePendingNewsRequest(
+        makeArticles([a, b, c]),
+        pending,
+        deliveredCheck
+      ),
+      expected: false
+    },
+
+    {
+      name: "未確定記事の不足を拒否",
+      run: () => validatePendingNewsRequest(
+        makeArticles([a]),
+        pending,
+        deliveredCheck
+      ),
+      expected: false
+    },
+
+    {
+      name: "23時間経過後の再送を拒否",
+      run: () => validatePendingNewsBatch(
+        {
+          ...pending,
+          created: now - 23 * 60 * 60 * 1000
+        },
+        now
+      ),
+      expected: false
+    },
+
+    {
+      name: "本番URLを含む未確定データを拒否",
+      run: () => validatePendingNewsBatch(
+        {
+          ...pending,
+          urls: ["https://example.com/news"]
+        },
+        now
+      ),
+      expected: false
+    },
+
+    {
+      name: "不正なリトライキーを拒否",
+      run: () => validatePendingNewsBatch(
+        {
+          ...pending,
+          key: ""
+        },
+        now
+      ),
+      expected: false
+    },
+
+    {
+      name: "重複した未確定URLを拒否",
+      run: () => validatePendingNewsBatch(
+        {
+          ...pending,
+          urls: [a, a]
+        },
+        now
+      ),
+      expected: false
+    },
+
+    {
+      name: "未来の送信日時を拒否",
+      run: () => validatePendingNewsBatch(
+        {
+          ...pending,
+          created: now + 1000
+        },
+        now
+      ),
+      expected: false
+    }
+
+  ];
+
+  let passed = 0;
+
+  for (const test of tests) {
+
+    let actual = false;
+
+    try {
+
+      actual = test.run() === true;
+
+    } catch (error) {
+
+      actual = false;
+    }
+
+    if (actual === test.expected) {
+
+      passed++;
+      console.log("成功：" + test.name);
+
+    } else {
+
+      console.log("失敗：" + test.name);
+    }
+  }
+
+  console.log("====================");
+  console.log("成功件数：" + passed);
+  console.log("失敗件数：" + (tests.length - passed));
+  console.log("合計：" + passed + " / " + tests.length);
+  console.log("====================");
+
+  if (passed !== tests.length) {
+    throw new Error("未確定配信テスト失敗");
+  }
 }
