@@ -29,13 +29,16 @@ from news_collector import (
     JST,
     collect_news,
     get_categories,
-    get_sources
+    get_sources,
+    is_live_source_allowed,
+    is_allowed_live_news_url
 )
 
 from translation_client import translate_title
 from x_collector import collect_x_posts
 from delivery_client import (
     deliver_test_news,
+    deliver_live_news,
     save_schedule_settings,
     get_schedule_result
 )
@@ -298,10 +301,12 @@ def run_manual(settings, test_mode=False):
         flash("すでに実行中です", "error")
         return
 
+    delivery_started = False
+
     try:
 
         EXECUTION_STATUS.update({
-            "method": "\u30c6\u30b9\u30c8\u914d\u4fe1" if test_mode else "\u624b\u52d5\u53d6\u5f97",
+            "method": "テスト配信" if test_mode else "手動配信",
             "status": "実行中",
             "last_run": datetime.now(JST).strftime(
                 "%Y/%m/%d %H:%M:%S"
@@ -339,9 +344,15 @@ def run_manual(settings, test_mode=False):
 
         else:
 
+            # Xの本番取得・配信は引き続き禁止
             if settings["source"] == "x":
                 raise RuntimeError(
-                    "\u0058\u306e\u672c\u756a\u53d6\u5f97\u306f\u73fe\u5728\u7121\u52b9\u3067\u3059"
+                    "Xの本番取得は現在無効です"
+                )
+
+            if not is_live_source_allowed(settings["source"]):
+                raise RuntimeError(
+                    "この配信元は本番配信が許可されていません"
                 )
 
             articles = collect_news(
@@ -361,18 +372,24 @@ def run_manual(settings, test_mode=False):
             flash("該当するニュースがありません", "success")
             return
 
-        # 利用許諾が未確認のニュースは配信しない
+        # 本番配信は全記事の許可を確認してから翻訳・送信する
         if not test_mode:
 
-            EXECUTION_STATUS["status"] = "取得完了"
-            EXECUTION_STATUS["line_result"] = "配信制限中"
+            if not all(
+                isinstance(article, dict)
+                and article.get("delivery_allowed") is True
+                and article.get("source_id") == settings["source"]
+                and is_allowed_live_news_url(
+                    article.get("source_id"),
+                    article.get("url")
+                )
+                for article in articles
+            ):
 
-            flash(
-                "ニュースを取得しました。利用許諾確認前のためLINE配信は行いません",
-                "success"
-            )
-
-            return
+                raise ValueError(
+                    "配信許可条件に一致しない記事があります。"
+                    "本番ニュースは配信していません。"
+                )
 
         for article in articles:
 
@@ -385,21 +402,33 @@ def run_manual(settings, test_mode=False):
             )
 
             if translated != original:
-                translated += "\u203b\u7ffb\u8a33"
+                translated += "※翻訳"
 
             article["title"] = translated
 
-        result = deliver_test_news(articles)
+        # 架空ニュースと本番ニュースの配信経路を分離
+        delivery_started = True
+
+        if test_mode:
+            result = deliver_test_news(articles)
+        else:
+            result = deliver_live_news(articles)
 
         sent = result["sent"]
         duplicates = result["duplicates"]
+        recovered = result.get("recovered", 0)
 
-        EXECUTION_STATUS["status"] = "\u5b8c\u4e86"
+        EXECUTION_STATUS["status"] = "完了"
 
         EXECUTION_STATUS["line_result"] = (
-            f"\u914d\u4fe1\uff1a{sent}\u4ef6 / "
-            f"\u91cd\u8907\u9664\u5916\uff1a{duplicates}\u4ef6"
+            f"配信：{sent}件 / "
+            f"重複除外：{duplicates}件"
         )
+
+        if recovered:
+            EXECUTION_STATUS["line_result"] += (
+                f" / 前回分の復旧：{recovered}件"
+            )
 
         flash(
             EXECUTION_STATUS["line_result"],
@@ -409,14 +438,20 @@ def run_manual(settings, test_mode=False):
     except (ValueError, RuntimeError) as e:
 
         EXECUTION_STATUS["status"] = "エラー"
-        EXECUTION_STATUS["line_result"] = "処理失敗"
+        EXECUTION_STATUS["line_result"] = (
+            "処理失敗・送信状況要確認"
+            if delivery_started else "処理失敗・未送信"
+        )
 
         flash(str(e), "error")
 
     except Exception:
 
         EXECUTION_STATUS["status"] = "エラー"
-        EXECUTION_STATUS["line_result"] = "処理失敗"
+        EXECUTION_STATUS["line_result"] = (
+            "処理失敗・送信状況要確認"
+            if delivery_started else "処理失敗・未送信"
+        )
 
         flash(
             "ニュース取得または配信処理に失敗しました",
@@ -449,7 +484,19 @@ def get_latest_execution_status():
                     local_time, "%Y/%m/%d %H:%M:%S"
                 )
             ):
-                cloud["method"] = "\u81ea\u52d5\u914d\u4fe1\uff08\u30c6\u30b9\u30c8\uff09"
+                # GASの本番・テスト配信の表示を区別
+                is_live = cloud["line_result"].startswith("【本番】")
+
+                cloud["method"] = (
+                    "自動配信" if is_live else "自動配信（テスト）"
+                )
+
+                # 内部の本番識別用マークは画面の結果欄には表示しない
+                if is_live:
+                    cloud["line_result"] = cloud["line_result"].removeprefix(
+                        "【本番】"
+                    )
+
                 return cloud
 
     except Exception:
@@ -740,6 +787,266 @@ def settings():
         credential_status=credential_status,
         csrf_token=get_csrf_token()
     )
+
+
+# 手動配信・本番配信の単体テスト
+# 外部API接続・LINE送信・設定ファイル変更なし
+def test_manual_live_delivery():
+
+    import sys
+    from copy import deepcopy
+    from unittest.mock import patch
+
+    module = sys.modules[__name__]
+
+    article = {
+        "title": "検証用ニュース",
+        "url": "https://news.mynavi.jp/article/test/",
+        "published_at": "2099/01/01 06:00",
+        "language": "ja",
+        "source_id": "mynavi",
+        "delivery_allowed": True
+    }
+
+    live_result = {
+        "count": 1,
+        "sent": 1,
+        "duplicates": 0,
+        "recovered": 0
+    }
+
+    test_result = {
+        "count": 1,
+        "sent": 1,
+        "duplicates": 0
+    }
+
+    settings = {**DEFAULT_SETTINGS, "count": 1}
+
+    def check(
+        articles=None,
+        test_mode=False,
+        selected=None,
+        result=None,
+        error=None,
+        translated=None
+    ):
+
+        source_articles = (
+            deepcopy([article])
+            if articles is None else deepcopy(articles)
+        )
+
+        posts = [{
+            "text": "架空のX投稿",
+            "score": 100,
+            "url": "https://example.invalid/test/x-sample",
+            "published_at": "2099/01/01",
+            "language": "ja"
+        }]
+
+        effective = (
+            settings.copy()
+            if selected is None else {**settings, **selected}
+        )
+
+        response = live_result if result is None else result
+
+        with (
+            patch.object(module, "flash") as mock_flash,
+            patch.object(module, "collect_news",
+                         return_value=source_articles) as mock_collect,
+            patch.object(module, "collect_x_posts",
+                         return_value=posts) as mock_x,
+            patch.object(
+                module, "translate_title",
+                side_effect=lambda title, enabled, language:
+                    title if translated is None else translated
+            ) as mock_translate,
+            patch.object(module, "deliver_live_news",
+                         return_value=response,
+                         side_effect=error) as mock_live,
+            patch.object(module, "deliver_test_news",
+                         return_value=test_result) as mock_test
+        ):
+
+            run_manual(effective, test_mode=test_mode)
+
+            return {
+                "status": EXECUTION_STATUS.copy(),
+                "live_calls": mock_live.call_count,
+                "test_calls": mock_test.call_count,
+                "collect_calls": mock_collect.call_count,
+                "x_calls": mock_x.call_count,
+                "translate_calls": mock_translate.call_count,
+                "live_articles": (
+                    mock_live.call_args.args[0]
+                    if mock_live.called else []
+                ),
+                "test_articles": (
+                    mock_test.call_args.args[0]
+                    if mock_test.called else []
+                ),
+                "messages": mock_flash.call_args_list,
+                "lock_released": not EXECUTION_LOCK.locked()
+            }
+
+    def normal():
+
+        result = check()
+
+        return (
+            result["status"]["status"] == "完了"
+            and result["status"]["method"] == "手動配信"
+            and result["live_calls"] == 1
+            and result["test_calls"] == 0
+            and result["collect_calls"] == 1
+            and result["lock_released"]
+        )
+
+    def translation():
+
+        result = check(translated="日本語の検証タイトル")
+
+        return (
+            result["live_calls"] == 1
+            and result["live_articles"][0]["title"]
+            == "日本語の検証タイトル※翻訳"
+            and result["live_articles"][0]["source_id"] == "mynavi"
+        )
+
+    def no_articles():
+
+        result = check(articles=[])
+
+        return (
+            result["status"]["line_result"] == "対象記事なし"
+            and result["live_calls"] == 0
+            and result["test_calls"] == 0
+        )
+
+    def rejected(articles):
+
+        result = check(articles=articles)
+
+        return (
+            result["status"]["status"] == "エラー"
+            and result["live_calls"] == 0
+            and result["test_calls"] == 0
+            and result["translate_calls"] == 0
+            and result["lock_released"]
+        )
+
+    def x_rejected():
+
+        result = check(selected={"source": "x"})
+
+        return (
+            result["status"]["status"] == "エラー"
+            and result["collect_calls"] == 0
+            and result["x_calls"] == 0
+            and result["live_calls"] == 0
+            and result["test_calls"] == 0
+        )
+
+    def rss_test():
+
+        result = check(test_mode=True)
+
+        return (
+            result["status"]["method"] == "テスト配信"
+            and result["test_calls"] == 1
+            and result["live_calls"] == 0
+            and result["collect_calls"] == 0
+            and result["test_articles"][0]["url"].startswith(
+                "https://example.invalid/test/"
+            )
+        )
+
+    def x_test():
+
+        result = check(test_mode=True, selected={"source": "x"})
+
+        return (
+            result["x_calls"] == 1
+            and result["test_calls"] == 1
+            and result["live_calls"] == 0
+            and result["collect_calls"] == 0
+        )
+
+    def duplicate_and_recovery():
+
+        result = check(result={
+            "count": 1,
+            "sent": 0,
+            "duplicates": 1,
+            "recovered": 1
+        })
+
+        return (
+            result["status"]["status"] == "完了"
+            and "重複除外：1件" in result["status"]["line_result"]
+            and "前回分の復旧：1件" in result["status"]["line_result"]
+        )
+
+    def delivery_error():
+
+        result = check(error=RuntimeError("模擬配信エラー"))
+
+        return (
+            result["status"]["status"] == "エラー"
+            and "送信状況要確認" in result["status"]["line_result"]
+            and result["lock_released"]
+        )
+
+    cases = [
+        ("RSS本番手動配信", normal),
+        ("翻訳と配信元情報の維持", translation),
+        ("対象記事なし", no_articles),
+        ("許可OFF記事を拒否", lambda: rejected([
+            {**article, "delivery_allowed": False}
+        ])),
+        ("許可対象外URLを拒否", lambda: rejected([
+            {**article, "url": "https://example.invalid/test/sample"}
+        ])),
+        ("配信元の不一致を拒否", lambda: rejected([
+            {**article, "source_id": "eff",
+             "url": "https://www.eff.org/deeplinks/test"}
+        ])),
+        ("X本番取得・配信を拒否", x_rejected),
+        ("RSSテスト配信を維持", rss_test),
+        ("Xテスト配信を維持", x_test),
+        ("重複除外・復旧件数を表示", duplicate_and_recovery),
+        ("配信エラー・ロック解除", delivery_error)
+    ]
+
+    saved_status = EXECUTION_STATUS.copy()
+    passed = 0
+
+    try:
+
+        for name, run in cases:
+
+            try:
+                if not run():
+                    raise AssertionError("期待結果と一致しません")
+                passed += 1
+                print("成功：" + name)
+            except Exception as error:
+                print(f"失敗：{name}：{error}")
+
+    finally:
+        EXECUTION_STATUS.clear()
+        EXECUTION_STATUS.update(saved_status)
+
+    print("====================")
+    print(f"成功件数：{passed}")
+    print(f"失敗件数：{len(cases) - passed}")
+    print(f"合計：{passed} / {len(cases)}")
+    print("====================")
+
+    if passed != len(cases):
+        raise AssertionError("手動配信テスト失敗")
 
 
 if __name__ == "__main__":

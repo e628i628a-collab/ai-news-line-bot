@@ -301,15 +301,18 @@
 
             <p class="note">
                 GASによりパソコン停止中も自動配信されます。
-                現在は架空ニュースのみ配信します。
+                RSSはGASの自動本番配信設定がONの場合に本番配信、
+                OFFの場合にテスト配信されます。Xはテスト配信のみです。
             </p>
 
             <div class="buttons">
 
                 <button type="submit"
                         class="start"
-                        data-action="manual">
-                    ▶ 手動取得・配信
+                        id="manualButton"
+                        data-action="manual"
+                        {% if settings.source == "x" %}disabled{% endif %}>
+                    ▶ 手動本番配信
                 </button>
 
                 <button type="submit"
@@ -326,8 +329,15 @@
 
             </div>
 
+            <p class="note" id="deliveryNote" aria-live="polite">
+                {% if settings.source == "x" %}
+                    Xは本番取得・配信に未対応です。テスト配信のみ実行できます。
+                {% else %}
+                    手動本番配信は実際のRSSニュースをLINEへ送信します。
+                {% endif %}
+            </p>
             <p class="note">
-                利用許諾確認前のため、現在はニュース取得のみ行います。
+                テスト配信は架空データをLINEへ送信します。
                 LINE接続テストは右上の初期設定から行えます。
             </p>
 
@@ -377,6 +387,8 @@
     const timeField = document.getElementById("timeField");
     const deliveryTime = document.getElementById("delivery_time");
     const formAction = document.getElementById("formAction");
+    const manualButton = document.getElementById("manualButton");
+    const deliveryNote = document.getElementById("deliveryNote");
 
     const executionStatus =
         document.getElementById("executionStatus");
@@ -408,6 +420,19 @@
         )) {
             source.value = previousSource;
         }
+
+        updateDeliveryAvailability();
+    }
+
+
+    function updateDeliveryAvailability() {
+
+        const isX = source.value === "x";
+        manualButton.disabled = isX || submitting;
+
+        deliveryNote.textContent = isX
+            ? "Xは本番取得・配信に未対応です。テスト配信のみ実行できます。"
+            : "手動本番配信は実際のRSSニュースをLINEへ送信します。";
     }
 
 
@@ -421,6 +446,7 @@
 
 
     category.addEventListener("change", updateSources);
+    source.addEventListener("change", updateDeliveryAvailability);
 
     auto.addEventListener("change", updateTimeField);
 
@@ -435,6 +461,33 @@
         const action =
             event.submitter?.dataset.action || "save";
 
+        if (action === "manual") {
+
+            if (source.value === "x") {
+                event.preventDefault();
+                return;
+            }
+
+            if (!window.confirm(
+                "本番ニュースを取得し、LINEへ配信します。実行しますか？"
+            )) {
+                event.preventDefault();
+                return;
+            }
+        }
+
+        if (action === "save" && auto.checked) {
+
+            if (!window.confirm(
+                "自動配信を有効にして設定を保存します。" +
+                "設定時刻を過ぎている場合は、次の定時実行で配信されることがあります。" +
+                "保存しますか？"
+            )) {
+                event.preventDefault();
+                return;
+            }
+        }
+
         formAction.value = action;
         submitting = true;
 
@@ -447,7 +500,7 @@
         if (action === "manual") {
 
             executionStatus.textContent =
-                "実行状況：ニュース取得中";
+                "実行状況：本番ニュース取得・配信中";
         }
 
         for (const button of form.querySelectorAll("button")) {
@@ -457,6 +510,7 @@
 
 
     updateTimeField();
+    updateDeliveryAvailability();
 </script>
 
 </body>

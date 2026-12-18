@@ -1,4 +1,4 @@
-﻿
+
 // ニュースタイトル翻訳
 function translateTitle(title, enabled, language) {
 
@@ -151,6 +151,18 @@ function doPost(e) {
           error: "LINE配信処理に失敗しました。"
         });
       }
+    }
+
+    // 本番ニュースの重複防止付き配信
+    if (data.action === "deliver_live_news") {
+
+      return jsonResponse(
+        handleLiveNewsRequest(
+          data.articles,
+          deliverLiveNews,
+          notifyDeliveryError
+        )
+      );
     }
 
     // 自動配信設定の保存
@@ -534,3 +546,263 @@ function testXScheduleSync() {
     throw new Error("X設定同期テスト失敗");
   }
 }
+
+
+// 本番配信の入力・応答確認
+// doPostの認証成功後のみ呼び出す
+function handleLiveNewsRequest(articles, deliver, notify) {
+
+  if (
+    !Array.isArray(articles) ||
+    articles.length < 1 ||
+    articles.length > 10 ||
+    !articles.every(validateLiveNewsArticle)
+  ) {
+
+    return {
+      success: false,
+      error: "本番ニュースの配信元・記事URL・タイトルが正しくありません。"
+    };
+  }
+
+  // 配信処理に必要な項目だけを受け渡す
+  const payload = articles.map(article => ({
+    title: article.title,
+    url: article.url,
+    source_id: article.source_id
+  }));
+
+  try {
+
+    const result = deliver(payload);
+
+    if (
+      !result ||
+      result.success !== true ||
+      result.count !== payload.length ||
+      !Number.isInteger(result.sent) ||
+      !Number.isInteger(result.duplicates) ||
+      !Number.isInteger(result.recovered) ||
+      result.sent < 0 ||
+      result.duplicates < 0 ||
+      result.recovered < 0 ||
+      result.recovered > 10 ||
+      result.sent + result.duplicates !== result.count
+    ) {
+      throw new Error("本番配信結果が正しくありません。");
+    }
+
+    return {
+      success: true,
+      count: result.count,
+      sent: result.sent,
+      duplicates: result.duplicates,
+      recovered: result.recovered
+    };
+
+  } catch (error) {
+
+    // 送信結果が不明な場合も未確定情報は削除しない
+    try {
+      notify("本番ニュースの配信処理に失敗しました。");
+    } catch (notificationError) {
+      console.log("LINEエラー通知に失敗しました。");
+    }
+
+    return {
+      success: false,
+      error: "本番ニュース配信処理に失敗しました。送信状況をご確認ください。"
+    };
+  }
+}
+
+
+// 本番配信受付の単体テスト
+// 外部API接続・LINE送信・実際のデータ変更なし
+function testLiveNewsRequest() {
+
+  const article = {
+    title: "検証用ニュース",
+    source_id: "mynavi",
+    url: "https://news.mynavi.jp/article/test/"
+  };
+
+  function assert(condition) {
+    if (!condition) {
+      throw new Error("期待結果と一致しません");
+    }
+  }
+
+  function setup(mode) {
+
+    const state = {
+      calls: 0,
+      notifications: 0,
+      payload: null
+    };
+
+    state.deliver = articles => {
+
+      state.calls++;
+      state.payload = articles;
+
+      if (mode === "error") {
+        throw new Error("模擬配信エラー");
+      }
+
+      if (mode === "invalid") {
+        return {
+          success: true, count: articles.length,
+          sent: 20, duplicates: 0, recovered: 0
+        };
+      }
+
+      if (mode === "recovered") {
+        return {
+          success: true, count: articles.length,
+          sent: 0, duplicates: articles.length,
+          recovered: 1
+        };
+      }
+
+      return {
+        success: true, count: articles.length,
+        sent: articles.length, duplicates: 0,
+        recovered: 0
+      };
+    };
+
+    state.notify = () => {
+      state.notifications++;
+      return true;
+    };
+
+    state.run = articles =>
+      handleLiveNewsRequest(
+        articles, state.deliver, state.notify
+      );
+
+    return state;
+  }
+
+  function assertRejected(articles) {
+    const state = setup();
+    assert(state.run(articles).success === false);
+    assert(state.calls === 0 && state.notifications === 0);
+  }
+
+  const tests = [
+
+    ["正常な本番配信受付", () => {
+      const state = setup();
+      const result = state.run([article]);
+      assert(result.success && result.count === 1 && result.sent === 1);
+      assert(state.calls === 1 && state.notifications === 0);
+    }],
+
+    ["許可されたRSS4社の一括受付", () => {
+      const state = setup();
+      const result = state.run([
+        article,
+        {...article, source_id: "allabout",
+          url: "https://news.allabout.co.jp/articles/test/"},
+        {...article, source_id: "eff",
+          url: "https://www.eff.org/deeplinks/test"},
+        {...article, source_id: "globalvoices",
+          url: "https://globalvoices.org/test/"}
+      ]);
+      assert(result.success && result.sent === 4);
+      assert(state.calls === 1);
+    }],
+
+    ["配信に不要な項目は除外", () => {
+      const state = setup();
+      state.run([{...article, delivery_allowed: true, author: "検証"}]);
+      assert(Object.keys(state.payload[0]).sort().join(",") ===
+             "source_id,title,url");
+    }],
+
+    ["記事配列なし・0件・11件を拒否", () => {
+      assertRejected(null);
+      assertRejected([]);
+      assertRejected(Array(11).fill(article));
+    }],
+
+    ["X本番配信を拒否", () => {
+      assertRejected([{title: "検証用X投稿",
+        source_id: "x", url: "https://x.com/test/status/123"}]);
+    }],
+
+    ["不明な配信元を拒否", () => {
+      assertRejected([{...article, source_id: "unknown"}]);
+    }],
+
+    ["配信元とURLが異なる記事を拒否", () => {
+      assertRejected([{...article, url: "https://www.eff.org/test"}]);
+    }],
+
+    ["架空のURLや偽装URLを拒否", () => {
+      assertRejected([{...article,
+        url: "https://example.invalid/test/sample"}]);
+      assertRejected([{...article,
+        url: "https://news.mynavi.jp.example.com/test"}]);
+    }],
+
+    ["空タイトルを拒否", () => {
+      assertRejected([{...article, title: ""}]);
+    }],
+
+    ["未確定配信の復旧結果を返す", () => {
+      const state = setup("recovered");
+      const result = state.run([article]);
+      assert(result.success && result.sent === 0 &&
+             result.duplicates === 1 && result.recovered === 1);
+    }],
+
+    ["配信失敗時はエラーを返す", () => {
+      const state = setup("error");
+      assert(state.run([article]).success === false);
+      assert(state.calls === 1 && state.notifications === 1);
+    }],
+
+    ["不正な配信結果を拒否", () => {
+      const state = setup("invalid");
+      assert(state.run([article]).success === false);
+      assert(state.calls === 1 && state.notifications === 1);
+    }],
+
+    ["エラー通知失敗時もエラーを返す", () => {
+      const result = handleLiveNewsRequest(
+        [article],
+        () => { throw new Error("配信失敗"); },
+        () => { throw new Error("通知失敗"); }
+      );
+      assert(result.success === false);
+    }]
+
+  ];
+
+  let passed = 0;
+
+  for (const [name, run] of tests) {
+
+    try {
+      run();
+      passed++;
+      console.log("成功：" + name);
+    } catch (error) {
+      console.log("失敗：" + name + "：" + error.message);
+    }
+  }
+
+  console.log("====================");
+  console.log("成功件数：" + passed);
+  console.log("失敗件数：" + (tests.length - passed));
+  console.log("合計：" + passed + " / " + tests.length);
+  console.log("====================");
+
+  if (passed !== tests.length) {
+    throw new Error("本番配信受付テスト失敗");
+  }
+}
+

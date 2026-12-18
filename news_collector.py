@@ -1,3 +1,4 @@
+import re
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -15,7 +16,8 @@ RSS_SOURCES = {
     "mynavi": {
         "name": "マイナビニュース",
         "language": "ja",
-        "delivery_allowed": False,
+        "delivery_allowed": True,
+        "delivery_hosts": ["news.mynavi.jp"],
         "categories": {
             "総合": BASE + "index",
             "エンタメ": BASE + "entertainment/entertainment",
@@ -42,7 +44,8 @@ RSS_SOURCES = {
     "allabout": {
         "name": "All About",
         "language": "ja",
-        "delivery_allowed": False,
+        "delivery_allowed": True,
+        "delivery_hosts": ["news.allabout.co.jp"],
         "categories": {
             "総合": "https://news.allabout.co.jp/rss/all_latest/",
         },
@@ -51,7 +54,8 @@ RSS_SOURCES = {
     "eff": {
         "name": "EFF",
         "language": "en",
-        "delivery_allowed": False,
+        "delivery_allowed": True,
+        "delivery_hosts": ["www.eff.org", "eff.org"],
         "categories": {
             "IT": "https://www.eff.org/rss/updates.xml",
         },
@@ -60,12 +64,58 @@ RSS_SOURCES = {
     "globalvoices": {
         "name": "Global Voices",
         "language": "en",
-        "delivery_allowed": False,
+        "delivery_allowed": True,
+        "delivery_hosts": ["globalvoices.org", "www.globalvoices.org"],
         "categories": {
             "海外": "https://globalvoices.org/feed/",
         },
     },
 }
+
+
+# 配信元の本番配信許可を確認
+# XはRSS_SOURCESに存在しないため本番配信不許可
+def is_live_source_allowed(source_id):
+
+    if not isinstance(source_id, str):
+        return False
+
+    source = RSS_SOURCES.get(source_id)
+
+    return bool(
+        source and source.get("delivery_allowed") is True
+    )
+
+
+# GAS側の配信許可判定と同じ条件でURLを確認
+def is_allowed_live_news_url(source_id, url):
+
+    if not is_live_source_allowed(source_id):
+        return False
+
+    if not isinstance(url, str):
+        return False
+
+    try:
+        if len(url.encode("utf-16-le")) // 2 > 2048:
+            return False
+    except UnicodeEncodeError:
+        return False
+
+    if re.search(r"[\s\\\x00-\x1f\x7f]", url):
+        return False
+
+    match = re.fullmatch(
+        r"https://([a-zA-Z0-9.-]+)/[^#]+",
+        url
+    )
+
+    if not match:
+        return False
+
+    host = match.group(1).lower()
+
+    return host in RSS_SOURCES[source_id]["delivery_hosts"]
 
 
 # 公開日時を日本時間に変換
@@ -232,7 +282,9 @@ def collect_news(
             "category": category,
             "language": source["language"],
             "author": author,
-            "delivery_allowed": source["delivery_allowed"],
+            "delivery_allowed": is_allowed_live_news_url(
+                source_id, link
+            ),
         })
 
     results.sort(
@@ -241,6 +293,65 @@ def collect_news(
     )
 
     return results[:limit]
+
+
+# 本番配信許可の単体テスト
+# 外部API接続・LINE送信なし
+def test_live_news_permission():
+
+    cases = [
+        ("マイナビ許可", "mynavi",
+         "https://news.mynavi.jp/article/test/", True),
+        ("All About許可", "allabout",
+         "https://news.allabout.co.jp/articles/test/", True),
+        ("EFF許可", "eff",
+         "https://www.eff.org/deeplinks/test", True),
+        ("Global Voices許可", "globalvoices",
+         "https://globalvoices.org/test/", True),
+        ("X配信禁止", "x",
+         "https://x.com/test/status/123", False),
+        ("未登録配信元拒否", "unknown",
+         "https://news.mynavi.jp/article/test/", False),
+        ("異なる配信元拒否", "mynavi",
+         "https://www.eff.org/test", False),
+        ("偽装ドメイン拒否", "mynavi",
+         "https://news.mynavi.jp.example.com/test", False),
+        ("HTTP拒否", "mynavi",
+         "http://news.mynavi.jp/article/test/", False),
+        ("架空ニュース拒否", "mynavi",
+         "https://example.invalid/test/sample", False),
+        ("認証情報付きURL拒否", "mynavi",
+         "https://user@news.mynavi.jp/article/test/", False),
+        ("ポート指定URL拒否", "mynavi",
+         "https://news.mynavi.jp:443/article/test/", False),
+        ("フラグメント付きURL拒否", "mynavi",
+         "https://news.mynavi.jp/article/test/#part", False),
+        ("空白入りURL拒否", "mynavi",
+         "https://news.mynavi.jp/article/test /", False),
+        ("HTTPS・クエリ付きURL許可", "mynavi",
+         "https://news.mynavi.jp/article/test/?a=1", True),
+    ]
+
+    passed = 0
+
+    for name, source_id, url, expected in cases:
+
+        actual = is_allowed_live_news_url(source_id, url)
+
+        if actual == expected:
+            passed += 1
+            print("成功：" + name)
+        else:
+            print("失敗：" + name)
+
+    print("====================")
+    print(f"成功件数：{passed}")
+    print(f"失敗件数：{len(cases) - passed}")
+    print(f"合計：{passed} / {len(cases)}")
+    print("====================")
+
+    if passed != len(cases):
+        raise AssertionError("配信許可判定テスト失敗")
 
 
 # 単体テスト

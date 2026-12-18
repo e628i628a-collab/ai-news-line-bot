@@ -1,4 +1,4 @@
-﻿
+
 // ========================================
 // News Collector
 // 自動定時配信・設定管理
@@ -266,9 +266,207 @@ function shouldRunScheduledDelivery(
 
 
 // ========================================
-// 10. 自動定時配信の実行
+// 10. 本番・テスト自動定時配信
 // ========================================
 
+// スクリプトプロパティの値がONの場合にのみ
+// RSSの自動本番配信を許可する（未設定時はテスト）
+// Xは常に既存のテスト配信のまま
+const SCHEDULE_LIVE_GATE_KEY = "NEWS_LIVE_SCHEDULE_ENABLED";
+const SCHEDULE_LIVE_RECOVERY_KEY = "NEWS_LIVE_RECOVERY_ATTEMPT";
+
+
+// 本番・テスト配信モードの確認
+function getScheduledDeliveryMode(settings, gateValue) {
+
+  if (!validateScheduleSettings(settings)) {
+    throw new Error("自動配信設定が正しくありません");
+  }
+
+  if (settings.source === "x" || gateValue !== "ON") {
+    return "test";
+  }
+
+  if (!isLiveSourceAllowed(settings.source)) {
+    throw new Error("自動本番配信が許可されていません");
+  }
+
+  return "live";
+}
+
+
+// Pythonの既存結果形式を維持しつつ、本番とテストを区別
+function getScheduledLineResultText(mode, text) {
+
+  return mode === "live" ? "【本番】" + text : text;
+}
+
+
+// 自動配信の記事取得と配信（依存処理を受け取る）
+function runScheduledNewsBatch(settings, dateKey, mode, env) {
+
+  if (!["test", "live"].includes(mode)) {
+    throw new Error("配信モードが正しくありません");
+  }
+
+  // Xが本番経路に入ることを二重に防止
+  if (mode === "live" && !isLiveSourceAllowed(settings.source)) {
+    throw new Error("本番配信が許可されていません");
+  }
+
+  const articles = mode === "live"
+    ? env.collectLive(settings)
+    : env.collectTest(settings, dateKey);
+
+  if (
+    !Array.isArray(articles) ||
+    articles.length > settings.count
+  ) {
+    throw new Error("取得結果が正しくありません");
+  }
+
+  // 対象記事が0件の場合はLINE送信しない
+  if (articles.length === 0) {
+
+    return {
+      count: 0,
+      sent: 0,
+      duplicates: 0,
+      recovered: 0,
+      line_result: getScheduledLineResultText(
+        mode, "対象記事なし"
+      )
+    };
+  }
+
+  const result = mode === "live"
+    ? env.deliverLive(articles)
+    : env.deliverTest(articles);
+
+  if (
+    !result ||
+    result.success !== true ||
+    result.count !== articles.length ||
+    !Number.isInteger(result.sent) ||
+    !Number.isInteger(result.duplicates) ||
+    result.sent < 0 ||
+    result.duplicates < 0 ||
+    result.sent + result.duplicates !== result.count ||
+    (
+      mode === "live" &&
+      (
+        !Number.isInteger(result.recovered) ||
+        result.recovered < 0 ||
+        result.recovered > 10
+      )
+    )
+  ) {
+    throw new Error("配信結果が正しくありません");
+  }
+
+  const recovered = mode === "live"
+    ? result.recovered
+    : 0;
+
+  let text =
+    "配信：" + result.sent + "件 / " +
+    "重複除外：" + result.duplicates + "件";
+
+  if (recovered > 0) {
+    text += " / 前回分の復旧：" + recovered + "件";
+  }
+
+  return {
+    count: result.count,
+    sent: result.sent,
+    duplicates: result.duplicates,
+    recovered: recovered,
+    line_result: getScheduledLineResultText(mode, text)
+  };
+}
+
+
+// 自動本番配信の未確定分だけを復旧する
+// 呼び出し元がスクリプトロックを取得済みであること
+// 同じ未確定バッチの自動復旧は最大1回。失敗時は手動確認。
+function tryScheduledLiveRecovery(
+  properties,
+  dateTime,
+  recover,
+  saveResult
+) {
+
+  const raw = properties.getProperty(LIVE_PENDING_PROPERTY);
+
+  if (raw === null) {
+    return false;
+  }
+
+  const fingerprint = createArticleKey(raw);
+
+  if (
+    properties.getProperty(SCHEDULE_LIVE_RECOVERY_KEY)
+      === fingerprint
+  ) {
+    // 新規配信よりも未確定配信の解決を優先
+    return true;
+  }
+
+  // 自動復旧を試みたことを送信より先に保存
+  properties.setProperty(
+    SCHEDULE_LIVE_RECOVERY_KEY,
+    fingerprint
+  );
+
+  try {
+
+    const recovered = recover();
+
+    if (
+      !Number.isInteger(recovered) ||
+      recovered < 1 ||
+      recovered > 10
+    ) {
+      throw new Error("復旧結果が正しくありません");
+    }
+
+    saveResult({
+      status: "復旧完了",
+      last_run: dateTime.timestamp,
+      count: recovered,
+      sent: recovered,
+      duplicates: 0,
+      line_result: getScheduledLineResultText(
+        "live", "前回分の復旧：" + recovered + "件"
+      )
+    });
+
+    console.log("自動本番配信：未確定分の復旧完了");
+
+  } catch (error) {
+
+    // 23時間超過・送信先変更・再送失敗などは手動確認へ
+    // 未確定データは削除しない
+    saveResult({
+      status: "エラー",
+      last_run: dateTime.timestamp,
+      count: 0,
+      sent: 0,
+      duplicates: 0,
+      line_result: getScheduledLineResultText(
+        "live", "未確定配信の復旧失敗・手動確認が必要です"
+      )
+    });
+
+    console.log("自動本番配信：未確定分の手動確認が必要");
+  }
+
+  // 今回は前回分の復旧のみ。新規配信は次のトリガーで判定。
+  return true;
+}
+
+
+// 自動定時配信の実行
 function checkScheduledDelivery() {
 
   const properties =
@@ -279,6 +477,7 @@ function checkScheduledDelivery() {
   let claimed = false;
   let dateTime = null;
   let settings = null;
+  let mode = "test";
 
   try {
 
@@ -290,8 +489,32 @@ function checkScheduledDelivery() {
     try {
 
       settings = loadScheduleSettings();
-
       dateTime = getScheduleDateTime(new Date());
+
+      if (!settings.auto) {
+        return;
+      }
+
+      mode = getScheduledDeliveryMode(
+        settings,
+        properties.getProperty(SCHEDULE_LIVE_GATE_KEY)
+      );
+
+      // 本番自動配信ONの場合のみ、時刻判定より先に
+      // 既存の未確定本番配信を安全に復旧
+      if (
+        mode === "live" &&
+        tryScheduledLiveRecovery(
+          properties,
+          dateTime,
+          () => recoverPendingLiveNews(
+            createLiveDeliveryEnvironment()
+          ),
+          saveScheduleResult
+        )
+      ) {
+        return;
+      }
 
       const lastRunDate = properties.getProperty(
         SCHEDULE_LAST_RUN_KEY
@@ -306,7 +529,7 @@ function checkScheduledDelivery() {
       }
 
       // 1日1回の実行制御
-      // エラー時も自動再試行しない
+      // 新規の記事取得・配信はエラー時も自動再試行しない
       properties.setProperty(
         SCHEDULE_LAST_RUN_KEY,
         dateTime.date
@@ -320,7 +543,9 @@ function checkScheduledDelivery() {
         count: 0,
         sent: 0,
         duplicates: 0,
-        line_result: "未送信"
+        line_result: getScheduledLineResultText(
+          mode, "未送信"
+        )
       });
 
     } finally {
@@ -329,54 +554,33 @@ function checkScheduledDelivery() {
 
     }
 
-    // 利用許諾確認前は架空ニュースのみ
-    const articles = createScheduledTestNews(
+    // 本番・テストの各配信関数が共通スクリプトロックを取得
+    // 外側のロックは先に解除しておく
+    const result = runScheduledNewsBatch(
       settings,
-      dateTime.date
+      dateTime.date,
+      mode,
+      {
+        collectTest: createScheduledTestNews,
+        collectLive: collectLiveRssNews,
+        deliverTest: deliverTestNews,
+
+        deliverLive: articles => {
+
+          // RSS取得中に本番自動配信OFFになった場合は送信しない
+          if (properties.getProperty(SCHEDULE_LIVE_GATE_KEY) !== "ON") {
+            throw new Error("本番自動配信が無効になりました");
+          }
+
+          return deliverLiveNews(articles);
+        }
+      }
     );
-
-    // 対象記事が0件の場合はLINE送信しない
-    if (articles.length === 0) {
-
-      saveScheduleResult({
-        status: "完了",
-        last_run: dateTime.timestamp,
-        count: 0,
-        sent: 0,
-        duplicates: 0,
-        line_result: "対象記事なし"
-      });
-
-      console.log("自動定時配信：対象記事なし");
-
-      return;
-    }
-
-    // 既存の重複防止・LINE一括配信を利用
-    const result = deliverTestNews(articles);
-
-    if (
-      !result ||
-      result.success !== true ||
-      result.count !== articles.length ||
-      !Number.isInteger(result.sent) ||
-      !Number.isInteger(result.duplicates) ||
-      result.sent < 0 ||
-      result.duplicates < 0 ||
-      result.sent + result.duplicates !== result.count
-    ) {
-      throw new Error("配信結果が正しくありません。");
-    }
 
     saveScheduleResult({
       status: "完了",
       last_run: dateTime.timestamp,
-      count: result.count,
-      sent: result.sent,
-      duplicates: result.duplicates,
-      line_result:
-        "配信：" + result.sent + "件 / "
-        + "重複除外：" + result.duplicates + "件"
+      ...result
     });
 
     console.log("自動定時配信：完了");
@@ -393,7 +597,9 @@ function checkScheduledDelivery() {
           count: 0,
           sent: 0,
           duplicates: 0,
-          line_result: "処理失敗・送信状況要確認"
+          line_result: getScheduledLineResultText(
+            mode, "処理失敗・送信状況要確認"
+          )
         });
 
       } catch (saveError) {
@@ -401,18 +607,18 @@ function checkScheduledDelivery() {
         console.log("実行結果の保存に失敗しました。");
 
       }
-    }
 
-    try {
+      try {
 
-      notifyDeliveryError(
-        "自動定時配信に失敗しました。"
-      );
+        notifyDeliveryError(
+          "自動定時配信に失敗しました。"
+        );
 
-    } catch (notificationError) {
+      } catch (notificationError) {
 
-      console.log("エラー通知に失敗しました。");
+        console.log("エラー通知に失敗しました。");
 
+      }
     }
 
     console.log("自動定時配信：エラー");
@@ -773,3 +979,290 @@ function testScheduledDelivery() {
     throw new Error("自動実行条件テスト失敗");
   }
 }
+
+
+// ========================================
+// 15. 本番自動配信の単体テスト
+// ========================================
+// 外部API接続・LINE送信・実際の保存データ変更なし
+function testScheduledLiveDelivery() {
+
+  const settings = {
+    ...getDefaultScheduleSettings(),
+    auto: true,
+    translate: false
+  };
+
+  const liveArticle = {
+    title: "本番配信検証用",
+    source_id: "mynavi",
+    url: "https://news.mynavi.jp/article/test/"
+  };
+
+  const testArticle = {
+    title: "架空ニュース",
+    url: "https://example.invalid/test/auto-test"
+  };
+
+  function assert(value) {
+    if (!value) {
+      throw new Error("期待結果と一致しません");
+    }
+  }
+
+  function rejects(work) {
+    try {
+      work();
+    } catch (error) {
+      return true;
+    }
+    return false;
+  }
+
+  function fakeEnv(mode) {
+
+    const calls = [];
+    const env = {
+      calls: calls,
+
+      collectLive: () => {
+        calls.push("collectLive");
+        return mode === "empty" ? [] : [liveArticle];
+      },
+
+      collectTest: () => {
+        calls.push("collectTest");
+        return mode === "empty" ? [] : [testArticle];
+      },
+
+      deliverLive: articles => {
+
+        calls.push("deliverLive");
+
+        if (mode === "fail") {
+          throw new Error("模擬送信エラー");
+        }
+
+        return {
+          success: true,
+          count: articles.length,
+          sent: mode === "duplicate" ? 0 : articles.length,
+          duplicates: mode === "duplicate" ? articles.length : 0,
+          recovered: mode === "recovered" ? 1 : 0
+        };
+      },
+
+      deliverTest: articles => {
+
+        calls.push("deliverTest");
+
+        return {
+          success: true,
+          count: articles.length,
+          sent: articles.length,
+          duplicates: 0
+        };
+      }
+    };
+
+    return env;
+  }
+
+  function fakeRecovery(fail) {
+
+    const values = new Map();
+    const results = [];
+
+    let calls = 0;
+
+    const properties = {
+      getProperty: key =>
+        values.has(key) ? values.get(key) : null,
+
+      setProperty: (key, value) => values.set(key, value)
+    };
+
+    const dateTime = {
+      timestamp: "2099/01/01 06:00:00"
+    };
+
+    return {
+      values: values,
+      results: results,
+      calls: () => calls,
+
+      run: () => tryScheduledLiveRecovery(
+        properties,
+        dateTime,
+        () => {
+          calls++;
+          if (fail) {
+            throw new Error("模擬復旧エラー");
+          }
+          values.delete(LIVE_PENDING_PROPERTY);
+          return 1;
+        },
+        result => results.push(result)
+      )
+    };
+  }
+
+  const tests = [
+
+    ["本番ゲート未設定はテスト配信", () => {
+      assert(getScheduledDeliveryMode(settings, null) === "test");
+    }],
+
+    ["本番ゲートOFFはテスト配信", () => {
+      assert(getScheduledDeliveryMode(settings, "OFF") === "test");
+      assert(getScheduledDeliveryMode(settings, "on") === "test");
+    }],
+
+    ["許可RSS4社のゲートONは本番配信", () => {
+      for (const source of ["mynavi", "allabout", "eff", "globalvoices"]) {
+        assert(getScheduledDeliveryMode({
+          ...settings, source: source
+        }, "ON") === "live");
+      }
+    }],
+
+    ["Xは本番ゲートONでもテスト配信", () => {
+      assert(getScheduledDeliveryMode({
+        ...settings, source: "x"
+      }, "ON") === "test");
+    }],
+
+    ["RSS本番取得と配信の連携", () => {
+      const env = fakeEnv();
+      const result = runScheduledNewsBatch(
+        settings, "20990101", "live", env
+      );
+      assert(env.calls.join(",") === "collectLive,deliverLive");
+      assert(result.count === 1 && result.sent === 1);
+      assert(result.line_result.startsWith("【本番】"));
+    }],
+
+    ["既存テスト配信の維持", () => {
+      const env = fakeEnv();
+      const result = runScheduledNewsBatch(
+        settings, "20990101", "test", env
+      );
+      assert(env.calls.join(",") === "collectTest,deliverTest");
+      assert(result.sent === 1);
+      assert(!result.line_result.startsWith("【本番】"));
+    }],
+
+    ["本番経路からXを二重拒否", () => {
+      const env = fakeEnv();
+      assert(rejects(() => runScheduledNewsBatch(
+        {...settings, source: "x"},
+        "20990101", "live", env
+      )));
+      assert(env.calls.length === 0);
+    }],
+
+    ["本番対象記事0件は送信しない", () => {
+      const env = fakeEnv("empty");
+      const result = runScheduledNewsBatch(
+        settings, "20990101", "live", env
+      );
+      assert(env.calls.join(",") === "collectLive");
+      assert(result.count === 0 && result.sent === 0);
+      assert(result.line_result === "【本番】対象記事なし");
+    }],
+
+    ["重複配信除外の結果表示", () => {
+      const env = fakeEnv("duplicate");
+      const result = runScheduledNewsBatch(
+        settings, "20990101", "live", env
+      );
+      assert(result.sent === 0 && result.duplicates === 1);
+    }],
+
+    ["復旧件数の結果表示", () => {
+      const env = fakeEnv("recovered");
+      const result = runScheduledNewsBatch(
+        settings, "20990101", "live", env
+      );
+      assert(result.recovered === 1);
+      assert(result.line_result.includes("前回分の復旧：1件"));
+    }],
+
+    ["配信エラーを呼び出し元へ返す", () => {
+      const env = fakeEnv("fail");
+      assert(rejects(() => runScheduledNewsBatch(
+        settings, "20990101", "live", env
+      )));
+      assert(env.calls.join(",") === "collectLive,deliverLive");
+    }],
+
+    ["不正な配信結果を拒否", () => {
+      const env = fakeEnv();
+      env.deliverLive = () => ({
+        success: true, count: 1, sent: 2,
+        duplicates: 0, recovered: 0
+      });
+      assert(rejects(() => runScheduledNewsBatch(
+        settings, "20990101", "live", env
+      )));
+    }],
+
+    ["未確定本番配信がない場合は新規実行可能", () => {
+      const recovery = fakeRecovery(false);
+      assert(recovery.run() === false);
+      assert(recovery.calls() === 0);
+    }],
+
+    ["未確定本番配信を先に復旧", () => {
+      const recovery = fakeRecovery(false);
+      recovery.values.set(LIVE_PENDING_PROPERTY, "mock-pending");
+      assert(recovery.run() === true);
+      assert(recovery.calls() === 1);
+      assert(recovery.results[0].status === "復旧完了");
+      assert(recovery.run() === false);
+    }],
+
+    ["自動復旧は同一バッチにつき1回、失敗後は手動確認", () => {
+      const recovery = fakeRecovery(true);
+      recovery.values.set(LIVE_PENDING_PROPERTY, "mock-pending");
+      assert(recovery.run() === true);
+      assert(recovery.run() === true);
+      assert(recovery.calls() === 1);
+      assert(recovery.results[0].status === "エラー");
+      assert(recovery.values.has(LIVE_PENDING_PROPERTY));
+    }],
+
+    ["既存テスト用未確定データは対象外", () => {
+      const recovery = fakeRecovery(false);
+      recovery.values.set("PENDING_NEWS_BATCH", "mock-test");
+      assert(recovery.run() === false);
+      assert(recovery.calls() === 0);
+      assert(recovery.values.has("PENDING_NEWS_BATCH"));
+    }]
+
+  ];
+
+  let passed = 0;
+
+  for (const [name, run] of tests) {
+
+    try {
+      run();
+      passed++;
+      console.log("成功：" + name);
+    } catch (error) {
+      console.log("失敗：" + name + "：" + error.message);
+    }
+  }
+
+  console.log("====================");
+  console.log("成功件数：" + passed);
+  console.log("失敗件数：" + (tests.length - passed));
+  console.log("合計：" + passed + " / " + tests.length);
+  console.log("====================");
+
+  if (passed !== tests.length) {
+    throw new Error("自動本番配信テスト失敗");
+  }
+}
+
