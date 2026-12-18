@@ -3,7 +3,13 @@ import json
 import re
 import urllib.request
 
+from pathlib import Path
 from credential_store import load_credentials
+
+
+X_ACCOUNTS_FILE = (
+    Path(__file__).resolve().parent / "x_accounts.json"
+)
 
 
 # GASとの共通接続処理
@@ -140,6 +146,74 @@ def deliver_test_news(articles):
     }
 
 
+# Xアカウント設定の読み込み・検証
+def load_x_account_settings():
+
+    try:
+
+        with X_ACCOUNTS_FILE.open(
+            "r", encoding="utf-8"
+        ) as file:
+
+            accounts = json.load(file)
+
+    except (OSError, ValueError):
+
+        raise RuntimeError(
+            "Xアカウント設定ファイルを読み込めません"
+        ) from None
+
+    if not isinstance(accounts, dict) or len(accounts) > 30:
+
+        raise RuntimeError(
+            "Xアカウント設定が正しくありません"
+        )
+
+    for category, usernames in accounts.items():
+
+        if (
+            not isinstance(category, str)
+            or not category
+            or len(category) > 100
+            or not isinstance(usernames, list)
+            or len(usernames) > 30
+        ):
+
+            raise RuntimeError(
+                "Xカテゴリー設定が正しくありません"
+            )
+
+        for username in usernames:
+
+            if (
+                not isinstance(username, str)
+                or not re.fullmatch(
+                    r"[A-Za-z0-9_]{1,15}",
+                    username
+                )
+            ):
+
+                raise RuntimeError(
+                    "Xユーザー名が正しくありません"
+                )
+
+    size = len(
+        json.dumps(
+            accounts,
+            ensure_ascii=False,
+            separators=(",", ":")
+        ).encode("utf-8")
+    )
+
+    if size > 8000:
+
+        raise RuntimeError(
+            "Xアカウント設定が大きすぎます"
+        )
+
+    return accounts
+
+
 # 自動配信設定をGASへ保存
 def save_schedule_settings(settings):
 
@@ -153,17 +227,45 @@ def save_schedule_settings(settings):
         "delivery_time": settings["delivery_time"]
     }
 
+    params = {
+        "settings": payload
+    }
+
+    # X選択時はアカウント設定も同期
+    accounts = None
+
+    if payload["source"] == "x":
+
+        accounts = load_x_account_settings()
+
+        params["x_accounts"] = accounts
+
     result = request_delivery_control(
         "save_schedule",
-        settings=payload
+        **params
     )
 
     saved = result.get("settings")
 
     if not isinstance(saved, dict) or saved != payload:
+
         raise RuntimeError(
             "GASの自動配信設定の保存を確認できませんでした"
         )
+
+    # Xアカウント設定の同期結果確認
+    if accounts is not None:
+
+        saved_accounts = result.get("x_accounts")
+
+        if (
+            not isinstance(saved_accounts, dict)
+            or saved_accounts != accounts
+        ):
+
+            raise RuntimeError(
+                "GASのXアカウント設定の同期を確認できませんでした"
+            )
 
     return saved
 
@@ -215,6 +317,22 @@ def get_schedule_result():
         "duplicates": duplicates,
         "line_result": line_result
     }
+
+
+# Xアカウント設定の読み込みテスト
+# GASへの保存・LINE送信なし
+def test_x_account_settings():
+
+    accounts = load_x_account_settings()
+
+    print("カテゴリー数：", len(accounts))
+
+    print(
+        "登録アカウント数：",
+        sum(len(usernames) for usernames in accounts.values())
+    )
+
+    print("Xアカウント設定読み込み：成功")
 
 
 # 接続・重複防止テスト

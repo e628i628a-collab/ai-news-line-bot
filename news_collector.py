@@ -106,7 +106,7 @@ def get_categories():
 # カテゴリーに対応する取得先一覧
 def get_sources(category="すべて"):
 
-    return [
+    sources = [
         {
             "id": source_id,
             "name": source["name"],
@@ -117,6 +117,14 @@ def get_sources(category="すべて"):
             or category in source["categories"]
         )
     ]
+
+    if category in get_categories():
+        sources.append({
+            "id": "x",
+            "name": "X（人気投稿）",
+        })
+
+    return sources
 
 
 # ニュース取得

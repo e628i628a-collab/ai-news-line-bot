@@ -33,6 +33,7 @@ from news_collector import (
 )
 
 from translation_client import translate_title
+from x_collector import collect_x_posts
 from delivery_client import (
     deliver_test_news,
     save_schedule_settings,
@@ -56,6 +57,8 @@ SOURCES = {
     key: value["name"]
     for key, value in RSS_SOURCES.items()
 }
+
+SOURCES["x"] = "X\uff08\u4eba\u6c17\u6295\u7a3f\uff09"
 
 CATEGORY_SOURCES = {
     category: get_sources(category)
@@ -309,9 +312,37 @@ def run_manual(settings, test_mode=False):
 
         if test_mode:
 
-            articles = create_test_news(settings)
+            if settings["source"] == "x":
+
+                posts = collect_x_posts(
+                    category=settings["category"],
+                    keyword=settings["keyword"],
+                    limit=settings["count"],
+                    test_mode=True
+                )
+
+                articles = [
+                    {
+                        "title": (
+                            f"{post['text']} "
+                            f"({post['score']} points)"
+                        ),
+                        "url": post["url"],
+                        "published_at": post["published_at"],
+                        "language": post["language"]
+                    }
+                    for post in posts
+                ]
+
+            else:
+                articles = create_test_news(settings)
 
         else:
+
+            if settings["source"] == "x":
+                raise RuntimeError(
+                    "\u0058\u306e\u672c\u756a\u53d6\u5f97\u306f\u73fe\u5728\u7121\u52b9\u3067\u3059"
+                )
 
             articles = collect_news(
                 source_id=settings["source"],
